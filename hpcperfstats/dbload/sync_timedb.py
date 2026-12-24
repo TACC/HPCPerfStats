@@ -74,6 +74,7 @@ Attributes:
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import gc
 import itertools
@@ -536,11 +537,14 @@ def _prewarm_archive_members_for_days(
       and sealed_path is not None
       and not os.path.isfile(tar_path)
     ):
-      if ensure_daily_tar_restored_for_append(
-        tar_path,
-        cfg.get_archive_zstd_threads(),
-        space_gate="growth",
-      ):
+      restored = False
+      with contextlib.suppress(OSError):
+        restored = ensure_daily_tar_restored_for_append(
+          tar_path,
+          cfg.get_archive_zstd_threads(),
+          space_gate="growth",
+        )
+      if restored:
         log_print(
           f"INFO: populate_prewarm restored tar day={day_token} path={tar_path}",
           flush=True,

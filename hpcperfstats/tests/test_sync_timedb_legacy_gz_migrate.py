@@ -588,7 +588,6 @@ def test_migrate_raw_check_negative_cache_skips_second_stream(
     ("discover", "full_discover_pending"),
     ("space", "env:ENOSPC"),
     ("append", "inflight_append"),
-    ("one_worker", "seal_workers_below_2"),
   ],
 )
 def test_migrate_stage_yields(daily, monkeypatch, setup, reason):
@@ -610,8 +609,6 @@ def test_migrate_stage_yields(daily, monkeypatch, setup, reason):
     monkeypatch.setattr(
       qo, "_day_close_append_or_hot_active", lambda *a, **k: True
     )
-  elif setup == "one_worker":
-    monkeypatch.setattr(qo.cfg, "get_archive_seal_parallel_workers", lambda: 1)
   lines = []
   try:
     assert _run(daily, lines) == "yielded"
@@ -630,24 +627,6 @@ def test_migrate_stage_yields(daily, monkeypatch, setup, reason):
   helpers.release_seal_slot(str(tar))
   assert qo._LEGACY_GZ_MIGRATE_ACTIVE.acquire(blocking=False)
   qo._LEGACY_GZ_MIGRATE_ACTIVE.release()
-
-
-def test_migrate_stage_waits_when_one_seal_worker(daily, monkeypatch):
-  """Q16: one seal worker -> wait before any lock or slot, one log line."""
-  _, gz, _ = _paths(daily)
-  _gz(gz, ROWS)
-  monkeypatch.setattr(qo.cfg, "get_archive_seal_parallel_workers", lambda: 1)
-  qo._LEGACY_GZ_WAIT_LOG_STATE.clear()
-  claims = []
-  monkeypatch.setattr(
-    qo, "try_claim_seal_slot", lambda t: claims.append(t) or True
-  )
-  lines = []
-  for _ in range(3):
-    assert _run(daily, lines) == "yielded"
-  waits = [ln for ln in lines if "migrate_legacy_gz wait" in ln]
-  assert len(waits) == 1 and "archive_seal_parallel_workers=1" in waits[0]
-  assert claims == []
 
 
 def test_merge_admit_uses_gz_plus_zst_size(daily, monkeypatch):

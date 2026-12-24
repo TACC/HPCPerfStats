@@ -27,6 +27,15 @@ Attributes:
     seal-quiet day that counts as stale.
   PERSISTENCE_RESET_SLACK_S (float): Seconds the contract write may precede
     the main process start time (tick rounding).
+  OPEN_TAR_WARN_S (float): Seconds past its end after which a day still
+    holding a ``.tar`` warns; twice that fails.
+  APPEND_PENDING_WARN_S (float): Seconds a day may wait for its own ingest or
+    append work before it warns; twice that fails.
+  REVERIFY_WARN_FRACTION (float): Share of the re-verify budget that warns; a
+    spent budget fails.
+  RESTORED_TAR_CAP (int): Mirror of the product's
+    ``sync_timedb_space_pressure.RESTORED_TAR_CAP``: this many tagged restored
+    tars may sit on disk.
   SAMPLE_MAX (int): Items named in a finding's ``actual``.
   INVARIANTS (tuple[tuple[str, Callable], ...]): ``(NAME, check)`` in
     report order; ``check(facts, ctx) -> list[Finding]``.
@@ -49,6 +58,10 @@ LIVE_IDLE_FLOOR_S = 6 * 3600.0
 LATE_HOLD_FACTOR = 2
 PRE_RESTORE_STALE_S = 86400.0
 PERSISTENCE_RESET_SLACK_S = 1.0
+OPEN_TAR_WARN_S = 3 * 86400.0
+APPEND_PENDING_WARN_S = 86400.0
+REVERIFY_WARN_FRACTION = 0.8
+RESTORED_TAR_CAP = 2
 SAMPLE_MAX = 10
 
 
@@ -403,11 +416,195 @@ def _on_disk(row: dict) -> int | None:
   return row.get("verified_pending") if n is None else n
 
 
-def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
-  """Warn when a seal-quiet done day keeps ``.tar`` and ``.tar.zst``.
+def _restored_inside_cap(facts: dict) -> set[str]:
+  """Return the oldest tagged restored tars the restored-tar cap allows.
 
-  ``tar_drop`` removes the ``.tar`` once the manifest is done, unless
-  ``archive_keep_uncompressed_tar`` keeps every tar. The startup scan
+  Args:
+    facts (dict): Facts document.
+
+  Returns:
+    set[str]: At most ``RESTORED_TAR_CAP`` days, oldest first.
+
+  Examples:
+    >>> _restored_inside_cap({})
+    set()
+  """
+  sec, _why = _section(facts, "stuck_days")
+  rows = sec.get("open_tars") or [] if sec else []
+  days = sorted(r["day"] for r in rows if r.get("restored"))
+  return set(days[:RESTORED_TAR_CAP])
+
+
+def _graded_days(
+  name: str,
+  rows: dict[str, float],
+  warn_at: float,
+  fail_at: float,
+  what: str,
+  expected: str,
+  never_fail: set[str] | frozenset[str] = frozenset(),
+) -> list[Finding]:
+  """Grade days by one measured value against a warn and a fail level.
+
+  Args:
+    name (str): Invariant name.
+    rows (dict[str, float]): Day to value.
+    warn_at (float): Value that warns.
+    fail_at (float): Value that fails.
+    what (str): What the listed days do, with the unit of the value.
+    expected (str): Expected state.
+    never_fail (set[str] | frozenset[str]): Days that only warn.
+
+  Returns:
+    list[Finding]: One finding naming the worst days first.
+
+  Examples:
+    >>> _graded_days("X", {"d": 1.0}, 2, 4, "w", "e")[0].severity
+    'info'
+  """
+  bad = {d: v for d, v in rows.items() if v >= warn_at}
+  if not bad:
+    return [_finding(name, "info", f"no day {what}")]
+  worst = sorted(bad, key=lambda d: (-bad[d], d))[:SAMPLE_MAX]
+  return [
+    _finding(
+      name,
+      "fail"
+      if any(v >= fail_at for d, v in bad.items() if d not in never_fail)
+      else "warn",
+      f"{len(bad)} day(s) {what}: "
+      + ", ".join(f"{d} ({bad[d]:.1f})" for d in worst),
+      expected=expected,
+      actual={d: round(bad[d], 1) for d in worst},
+    )
+  ]
+
+
+def check_open_tar_age(facts: dict, ctx: InvariantContext) -> list[Finding]:
+  """Warn, then fail, when a past day still holds its ``.tar``.
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Unused; every check takes it.
+
+  Returns:
+    list[Finding]: One ``OPEN-TAR-AGE`` finding; ``n/a`` when the site keeps
+    every tar. Tagged restored tars inside the cap do not count, and a day
+    that still receives raw (a backfill of old days) only warns.
+
+  Examples:
+    >>> check_open_tar_age({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "OPEN-TAR-AGE"
+  sec, why = _section(facts, "stuck_days")
+  if sec is None:
+    return [_finding(name, "skipped", why)]
+  if (facts.get("config") or {}).get("keep_uncompressed_tar"):
+    return [
+      _finding(name, "n/a", "archive_keep_uncompressed_tar keeps every tar")
+    ]
+  allowed = _restored_inside_cap(facts)
+  days = {
+    r["day"]: r["ended_s"] / 86400.0
+    for r in sec.get("open_tars") or []
+    if r["day"] not in allowed
+  }
+  warn = OPEN_TAR_WARN_S / 86400.0
+  return _graded_days(
+    name,
+    days,
+    warn,
+    2 * warn,
+    "still hold their .tar long after the day ended (days)",
+    "a day seals and drops its .tar within 3 days",
+    never_fail=set(_seal_waiting(facts)[0] or {}),
+  )
+
+
+def check_append_pending_age(
+  facts: dict, ctx: InvariantContext
+) -> list[Finding]:
+  """Warn, then fail, when a day waits long for its own ingest or append.
+
+  A dead letter dates the wait; a queued append with no dead letter is dated
+  from the previous tier that already saw it.
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Supplies ``prev_facts``.
+
+  Returns:
+    list[Finding]: One ``APPEND-PENDING-AGE`` finding.
+
+  Examples:
+    >>> check_append_pending_age({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "APPEND-PENDING-AGE"
+  sec, why = _section(facts, "stuck_days")
+  if sec is None:
+    return [_finding(name, "skipped", why)]
+  now = float(facts.get("collected_at") or 0.0)
+  prev = _section(ctx.prev_facts or {}, "stuck_days")[0] or {}
+  prev_at = float((ctx.prev_facts or {}).get("collected_at") or now)
+  before = {
+    r["day"]: r["since"] or prev_at for r in prev.get("append_pending") or []
+  }
+  hours = {
+    r["day"]: (now - (r["since"] or before.get(r["day"], now))) / 3600.0
+    for r in sec.get("append_pending") or []
+  }
+  warn = APPEND_PENDING_WARN_S / 3600.0
+  return _graded_days(
+    name,
+    hours,
+    warn,
+    2 * warn,
+    "wait for their own ingest or append work (hours)",
+    "held work reaches the day's tar within a day",
+  )
+
+
+def check_reverify_near_cap(
+  facts: dict, ctx: InvariantContext
+) -> list[Finding]:
+  """Warn when a day nears its re-verify budget; fail when it is spent.
+
+  Args:
+    facts (dict): Facts document.
+    ctx (InvariantContext): Unused; every check takes it.
+
+  Returns:
+    list[Finding]: One ``REVERIFY-NEAR-CAP`` finding.
+
+  Examples:
+    >>> check_reverify_near_cap({}, InvariantContext())[0].severity
+    'skipped'
+  """
+  name = "REVERIFY-NEAR-CAP"
+  sec, why = _section(facts, "stuck_days")
+  if sec is None:
+    return [_finding(name, "skipped", why)]
+  cap = sec.get("reverify_cap")
+  if not cap:
+    return [_finding(name, "n/a", "sync_noprogress_escalate_after unknown")]
+  return _graded_days(
+    name,
+    {r["day"]: float(r["cycles"]) for r in sec.get("reverify") or []},
+    REVERIFY_WARN_FRACTION * cap,
+    cap,
+    f"keep reopening without a passing parity (cycles of {cap})",
+    "repairs end in a passing post-seal parity",
+  )
+
+
+def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
+  """Warn when a seal-quiet day keeps ``.tar`` and ``.tar.zst``.
+
+  ``tar_drop`` removes the ``.tar`` once the day's raw is gone, unless
+  ``archive_keep_uncompressed_tar`` keeps every tar; the restored tars the
+  cap allows do not count. The startup scan
   re-enqueues day_close for such days and they can wait behind a seal
   slot, so a day warns only when it was dual in the previous tier too;
   without a previous tier the finding is ``n/a``.
@@ -437,12 +634,14 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
     return [_finding(name, "skipped", why)]
   if not manifests.get("present"):
     return [_finding(name, "n/a", "no day raw removal manifests")]
-  done = set(manifests.get("done_days") or [])
   waiting, why = _seal_waiting(facts)
   if waiting is None:
     return [_finding(name, "skipped", why)]
+  allowed = _restored_inside_cap(facts)
   stuck = [
-    d for d in daily.get("dual_days") or [] if d in done and d not in waiting
+    d
+    for d in daily.get("dual_days") or []
+    if d not in waiting and d not in allowed
   ]
   if stuck and ctx.prev_facts is None:
     return [
@@ -462,7 +661,7 @@ def check_tar_zst_dual(facts: dict, ctx: InvariantContext) -> list[Finding]:
       _finding(
         name,
         "warn",
-        f"{len(stuck)} seal-quiet day(s) with manifest done kept both "
+        f"{len(stuck)} seal-quiet day(s) kept both "
         f".tar and .tar.zst since the previous tier: "
         f"{', '.join(stuck[:SAMPLE_MAX])}",
         expected="tar_drop removed the .tar by the next tier",
@@ -1230,6 +1429,9 @@ INVARIANTS: tuple[
   ("MANIFEST-DONE-RAW", check_manifest_done_raw),
   ("VERIFIED-RAW-STUCK", check_verified_raw_stuck),
   ("TAR-ZST-DUAL", check_tar_zst_dual),
+  ("OPEN-TAR-AGE", check_open_tar_age),
+  ("APPEND-PENDING-AGE", check_append_pending_age),
+  ("REVERIFY-NEAR-CAP", check_reverify_near_cap),
   ("APPEND-JOURNAL-STALE", check_append_journal_stale),
   ("SALVAGE-STALE", check_salvage_stale),
   ("PENDING-NOT-BUSY", check_pending_not_busy),

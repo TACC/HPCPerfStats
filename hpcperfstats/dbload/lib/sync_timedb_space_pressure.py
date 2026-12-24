@@ -47,6 +47,9 @@ Attributes:
     atomic across threads.
   RESTORED_TAR_CAP: Most restored past-day tars on disk at once (user
     decision 2026-12-23).
+  CLONE_APPEND_HEADROOM_BYTES: Part of the hard reserve a clone append may use.
+  PARK_FIT_TTL_S: Seconds one ``clone_append_fits`` answer is reused.
+  _PARK_FIT_CACHE: Daily tar -> ``(monotonic time, fits)``.
   ALL_DAYS: Sentinel from ``_select_append_day``: no pressure, every day.
   SPACE_DENIED: Falsy restore result when ``admit_restore`` refused it.
   SPACE_DEFER_REASON: ``transient_reason`` of a repair or restore the space
@@ -62,6 +65,7 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -74,6 +78,9 @@ from hpcperfstats.dbload.lib.print_utils import log_print
 ALL_DAYS = object()
 UNKNOWN_RATIO = 10
 RESTORED_TAR_CAP = 2
+CLONE_APPEND_HEADROOM_BYTES = 1 << 30
+PARK_FIT_TTL_S = 30.0
+_PARK_FIT_CACHE: dict[str, tuple[float, bool]] = {}
 ADMIT_LOCK = threading.Lock()
 
 
@@ -225,7 +232,73 @@ def under_pressure(path: str = "") -> bool:
     return bool(_STATE["pressure"])
 
 
-def fits_hard_reserve(path: str, need: int, *, restore_need: int = 0) -> bool:
+def below_hard_reserve(path: str = "") -> bool:
+  """
+  Return True when an archive filesystem has less free than the hard reserve.
+
+  Args:
+    path (str): Path on the daily archive filesystem; empty uses the INI
+      ``daily_archive_dir``.
+
+  Returns:
+    bool: True when any filesystem of ``asb.pressure_paths(path)`` is known
+    to be below ``sync_archive_min_free_bytes``; unknown is not below.
+
+  Examples:
+    >>> isinstance(below_hard_reserve("/"), bool)
+    True
+  """
+  reserve = int(cfg.get_sync_archive_min_free_bytes())
+  frees = [_free_bytes(p) for p in asb.pressure_paths(path)]
+  return any(free is not None and free < reserve for free in frees)
+
+
+def clone_append_fits(raw_path: str) -> bool:
+  """
+  Return True when appending ``raw_path`` clones and fits right now.
+
+  The release rule of a space-parked append: its day needs no restore, its
+  filesystem reflinks, and one member header fits. Answered per daily tar at
+  most every ``PARK_FIT_TTL_S`` (parks are asked about one path at a time).
+
+  Args:
+    raw_path (str): Raw stats file of the parked append.
+
+  Returns:
+    bool: True when the append may go although pressure lasts.
+
+  Examples:
+    >>> clone_append_fits("/nonexistent/c101/not-an-epoch")
+    False
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_tar_clone_append as tca
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    daily_tar_path_for_stats_path,
+  )
+
+  tar_path = daily_tar_path_for_stats_path(
+    raw_path, cfg.get_daily_archive_dir_path()
+  )
+  if not tar_path:
+    return False
+  now = time.monotonic()
+  cached = _PARK_FIT_CACHE.get(tar_path)
+  if cached is not None and now - cached[0] < PARK_FIT_TTL_S:
+    return cached[1]
+  fits = (
+    restore_bytes_estimate(tar_path) == 0
+    and tca.clone_capable(tar_path, raw_path)
+    and fits_hard_reserve(
+      tar_path, tca.CLONE_HEADER_BYTES, headroom=CLONE_APPEND_HEADROOM_BYTES
+    )
+  )
+  _PARK_FIT_CACHE[tar_path] = (now, fits)
+  return fits
+
+
+def fits_hard_reserve(
+  path: str, need: int, *, restore_need: int = 0, headroom: int = 0
+) -> bool:
   """
   Return True when ``need`` bytes plus a later reseal keep the hard reserve.
 
@@ -233,11 +306,13 @@ def fits_hard_reserve(path: str, need: int, *, restore_need: int = 0) -> bool:
     path (str): Path on the archive filesystem.
     need (int): Bytes the operation writes (restore plus raw appended).
     restore_need (int): Restored tar bytes; half is kept for its reseal.
+    headroom (int): Bytes of the reserve this operation may use (clone
+      appends: ``CLONE_APPEND_HEADROOM_BYTES``), never more than half of it.
 
   Returns:
     bool: True when ``free - need - restore_need / 2`` stays at or above
-    ``sync_archive_min_free_bytes``, or when nothing is written; False when
-    free space cannot be read.
+    ``sync_archive_min_free_bytes`` less the headroom, or when nothing is
+    written; False when free space cannot be read.
 
   Examples:
     >>> fits_hard_reserve("/", 0)
@@ -249,6 +324,7 @@ def fits_hard_reserve(path: str, need: int, *, restore_need: int = 0) -> bool:
   if free is None:
     return False  # cannot prove the reserve; callers defer
   reserve = int(cfg.get_sync_archive_min_free_bytes())
+  reserve -= min(int(headroom), reserve // 2)
   left = free - reserved_bytes() - int(need) - int(restore_need) // 2
   return left >= reserve
 

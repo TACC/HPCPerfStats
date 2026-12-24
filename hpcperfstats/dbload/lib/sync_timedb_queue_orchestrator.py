@@ -58,9 +58,12 @@ Attributes:
     ``migrate_legacy_gz`` stage (at most one convert or merge at a time).
   _LEGACY_GZ_NEGATIVE_CACHE: ``tar -> (gz identity, closed raw set)`` whose
     raw is not all in the gz, so later claims skip the gz listing.
-  _LEGACY_GZ_WAIT_LOG_STATE: Rate-limit state of the
-    ``seal_workers_below_2`` wait line.
-  _LEGACY_GZ_WAIT_LOG_INTERVAL_S: Seconds between two such lines.
+  _TERMINAL_HELD_LOG_STATE: Rate-limit state of the ``terminal_held`` line.
+  SPACE_RELEASE_INTERVAL_S: Least seconds between two ``_release_sealed_space``
+    passes.
+  _SPACE_RELEASE_STATE: Monotonic time ``at`` the last such pass ended.
+  _space_release_lock: Guards starting that pass's thread.
+  _space_release_thread: The last ``space-release`` thread.
   _QUARANTINE_RESTORE_LOG_STATE: Rate-limit state of the
     ``quarantine periodic restore`` line.
   _QUARANTINE_RESTORE_LOG_INTERVAL_S: Seconds between two such lines.
@@ -179,6 +182,7 @@ from hpcperfstats.dbload.lib.process_memory import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
   AppendDayClaimLists,
+  correct_day_remainders,
   day_remainder,
   note_day_remainder,
   rebuild_day_remainders_from_job_store,
@@ -295,9 +299,17 @@ _DAY_CLOSE_YIELD_BUMP_OUTCOMES = frozenset(
     "legacy_gz_fail",
     "seal_guard_merge",
     "seal_guard_merge_verify_failed",
+    "seal_refused",
   }
 )
-_DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES = frozenset({"seal_guard_after_merge"})
+_DAY_CLOSE_DEAD_LETTER_NOW_OUTCOMES = frozenset(
+  {"seal_guard_after_merge", "reverify_exhausted"}
+)
+_TERMINAL_HELD_LOG_STATE: dict[str, list[float]] = {}
+SPACE_RELEASE_INTERVAL_S = 300.0
+_SPACE_RELEASE_STATE: dict[str, float | None] = {"at": None}
+_space_release_lock = threading.Lock()
+_space_release_thread: threading.Thread | None = None
 _TRANSIENT_DAY_CLOSE_OUTCOMES = frozenset(
   {
     "deferred_quiet",
@@ -322,8 +334,6 @@ _SEAL_QUIET_LOG_STATE: dict[str, dict[str, float]] = {}
 SEAL_QUIET_LOG_INTERVAL_S = 3600.0
 _LEGACY_GZ_MIGRATE_ACTIVE = threading.Lock()
 _LEGACY_GZ_NEGATIVE_CACHE: dict[str, tuple[Any, frozenset[str]]] = {}
-_LEGACY_GZ_WAIT_LOG_STATE: dict[str, list[float]] = {}
-_LEGACY_GZ_WAIT_LOG_INTERVAL_S = 3600.0
 _QUARANTINE_RESTORE_LOG_STATE: dict[str, list[float]] = {}
 _QUARANTINE_RESTORE_LOG_INTERVAL_S = 600.0
 _LEGACY_GZ_COUNTS = {"kept": 0, "merged": 0}
@@ -1876,6 +1886,30 @@ def _full_rediscover_due(
   return True
 
 
+def _correct_day_remainders(
+  client: Any, log_fn: Callable[..., None] | None
+) -> None:
+  """
+  Recount the per-day job counters and log each correction.
+
+  Args:
+    client (Any): Job store.
+    log_fn (Callable[..., None] | None): Optional logger.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _correct_day_remainders(None, None)
+  """
+  for kind, day, was, now in correct_day_remainders(client):
+    _log(
+      f"WARN: queue_orchestrator day_remainder corrected day={day} "
+      f"kind={kind} was={was} now={now}",
+      log_fn=log_fn,
+    )
+
+
 def _idle_reconstruct_pass(
   client: Any,
   archive_dir: str,
@@ -1919,6 +1953,12 @@ def _idle_reconstruct_pass(
     >>> class _C:
     ...   def rpush(self, *a, **k):
     ...     return 1
+    ...
+    ...   def ingest_identities(self):
+    ...     return []
+    ...
+    ...   def list_slice(self, *a):
+    ...     return []
     ...
     ...   def lpop(self, *a, **k):
     ...     return None
@@ -1978,20 +2018,22 @@ def _idle_reconstruct_pass(
         break
       if claim is None:
         break
-      stats = _boot_stream_discover(
-        client,
-        archive_dir,
-        tgz_archive_dir=tgz_archive_dir,
-        log_fn=log_fn,
-        mtime_days=mtime_days,
-        startdate=startdate,
-        enddate=enddate,
-      )
+      try:
+        stats = _boot_stream_discover(
+          client,
+          archive_dir,
+          tgz_archive_dir=tgz_archive_dir,
+          log_fn=log_fn,
+          mtime_days=mtime_days,
+          startdate=startdate,
+          enddate=enddate,
+        )
+      finally:
+        if mtime_days is None:
+          _BOOT_FULL_DISCOVER_PENDING.clear()
       work += int(stats.enqueued_ingest) + int(stats.enqueued_append)
       work += int(stats.enqueued_day_close)
       _record_discover_frontier(stats, mtime_days is None, log_fn)
-      if mtime_days is None:
-        _BOOT_FULL_DISCOVER_PENDING.clear()
       with contextlib.suppress(Exception):
         jq.ack_job(
           client,
@@ -1999,6 +2041,7 @@ def _idle_reconstruct_pass(
           identity=claim.identity,
           owner_token=claim.owner_token,
         )
+  _correct_day_remainders(client, log_fn)
   work += _enqueue_day_closes_for_daily_dir(
     client,
     tgz_archive_dir=tgz_archive_dir,
@@ -2886,12 +2929,175 @@ def _raw_in_gz_listing(raw_path: str, sizes: dict[str, int]) -> bool:
   return sizes.get(get_tar_member_name(raw_path), -1) >= size
 
 
+def _day_removal_coordinator(
+  job_store: Any,
+  archive_data_dir: str,
+  tgz_archive_dir: str,
+  log_fn: Callable[..., None] | None,
+) -> Any:
+  """
+  Build the raw-removal coordinator with the production DB gate and handoff.
+
+  Args:
+    job_store (Any): Job store that receives handed-off raw.
+    archive_data_dir (str): Raw archive root.
+    tgz_archive_dir (str): Daily archive directory.
+    log_fn (Callable[..., None] | None): Logger; None drops its lines.
+
+  Returns:
+    Any: ``DayRawRemovalCoordinator``.
+
+  Examples:
+    >>> import tempfile
+    >>> d = tempfile.mkdtemp()
+    >>> _day_removal_coordinator(None, d, d, None).tgz_archive_dir == d
+    True
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    DayRawRemovalCoordinator,
+  )
+  from hpcperfstats.dbload.lib.sync_timedb_ingest_readiness import (
+    stats_file_head_ingested_in_db,
+  )
+
+  quiet = log_fn or (lambda *a, **k: None)
+  return DayRawRemovalCoordinator(
+    archive_data_dir=archive_data_dir,
+    host_name_ext=cfg.get_host_name_ext() or "",
+    tgz_archive_dir=tgz_archive_dir,
+    log_fn=quiet,
+    get_quarantine_skip_paths=lambda: set(),
+    ingest_ready_fn=stats_file_head_ingested_in_db,
+    on_handoff_to_ingest=lambda tar_norm, paths, reason: (
+      _handoff_retryable_paths_to_ingest(
+        job_store,
+        tar_norm,
+        paths,
+        tgz_archive_dir=tgz_archive_dir,
+        archive_data_dir=archive_data_dir,
+        reason=reason,
+        log_fn=quiet,
+      )
+    ),
+  )
+
+
+def _open_tar_lists(tar_path: str) -> bool:
+  """
+  Return False when the open tar's members cannot be listed (truncated).
+
+  Args:
+    tar_path (str): Daily tar.
+
+  Returns:
+    bool: True when GNU ``tar`` lists it (reused while the tar is unchanged).
+
+  Examples:
+    >>> _open_tar_lists("/nonexistent/2026-01-01.tar")
+    True
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    get_mutable_tar_authority_member_map,
+  )
+
+  try:
+    get_mutable_tar_authority_member_map(tar_path)
+  except RuntimeError:
+    return False
+  return True
+
+
+def _transient_yield_outcome(reason: str) -> str:
+  """
+  Return the day_close outcome of a yield, bounded for a transient zst read.
+
+  Args:
+    reason (str): Yield reason.
+
+  Returns:
+    str: ``seal_transient_read`` when the existing zst could not be judged
+    (each such claim may read it whole), else ``yielded``.
+
+  Examples:
+    >>> _transient_yield_outcome("env:ENOSPC")
+    'yielded'
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
+    SEAL_TRANSIENT_ZST,
+  )
+
+  return "seal_transient_read" if reason == SEAL_TRANSIENT_ZST else "yielded"
+
+
+def _seal_refusal_outcome(
+  tar_path: str,
+  marker: str,
+  *,
+  stage_exit: Callable[..., None],
+  log_fn: Callable[..., None] | None,
+) -> str | None:
+  """
+  Turn a ``SEAL_*`` refusal into a day_close outcome, never into ``sealed``.
+
+  A missing tar yields; a transient zst read is ``seal_transient_read``
+  (yield backoff, no attempt bump, bounded by ``env_defer``). An
+  unreadable tar is repaired here, since a ``skip_merge`` claim never reaches
+  reconcile's repair: repaired or deferred yields, unrecoverable is
+  ``seal_refused``. A zst whose byte sum is above the tar's is
+  ``seal_refused`` too (yield backoff plus an attempt bump).
+
+  Args:
+    tar_path (str): Daily tar.
+    marker (str): The refusal, or ``""`` for none.
+    stage_exit (Callable[..., None]): The job's ``_stage_exit`` logger.
+    log_fn (Callable[..., None] | None): Logger of the repair.
+
+  Returns:
+    str | None: The outcome, or None when the seal was not refused.
+
+  Raises:
+    DayCloseYieldError: The hot path needs the tar during the repair.
+
+  Examples:
+    >>> _seal_refusal_outcome(
+    ...   "/x.tar", "", stage_exit=lambda *a, **k: None, log_fn=None
+    ... ) is None
+    True
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+
+  if not marker:
+    return None
+  if marker in (ah.SEAL_TAR_MISSING, ah.SEAL_TRANSIENT_ZST):
+    stage_exit("seal", result="yielded", reason=marker)
+    return _transient_yield_outcome(marker)
+  if marker == ah.SEAL_TAR_UNREADABLE:
+    repair = ah.ensure_open_daily_tar_readable(
+      tar_path,
+      caller="seal",
+      yield_phase="tar_repair",
+      log_fn=log_fn,
+      zstd_threads=cfg.get_archive_zstd_threads(),
+      require_recoverable_before_repair=True,
+    )
+    if repair.readable or repair.transient:
+      reason = (
+        "tar_repaired"
+        if repair.readable
+        else repair.transient_reason or "tar_repair_deferred"
+      )
+      stage_exit("seal", result="yielded", reason=reason)
+      return "yielded"
+  stage_exit("seal", result="fail", reason=marker)
+  return "seal_refused"
+
+
 def _seal_guard_outcome(
   tar_path: str,
   *,
   needs_merge: set[str],
   merged_this_claim: bool,
-  merged_expected: dict[str, tuple[int, str]] | None,
+  merged_expected: dict[str, int] | None,
   stage_exit: Callable[..., None],
   log_fn: Callable[..., None] | None,
 ) -> str | None:
@@ -2904,7 +3110,7 @@ def _seal_guard_outcome(
   claim's union merge is a bug: ``seal_guard_after_merge`` (dead letter at
   once). A refusal records the tar in ``_SEAL_GUARD_MERGE_DUE`` so the next
   claim merges even when ``skip_merge_remaining_raw`` is set. After a merged
-  seal, pass 2 re-reads the placed zst and requires the chosen set; a
+  seal, pass 2 lists the placed zst and requires the merged union; a
   mismatch is ``seal_guard_merge_verify_failed`` (the tar was kept for that
   check).
 
@@ -2912,8 +3118,8 @@ def _seal_guard_outcome(
     tar_path (str): Daily tar.
     needs_merge (set[str]): Tars whose seal returned ``SEAL_NEEDS_MERGE``.
     merged_this_claim (bool): ``reconcile_merge`` union-merged this claim.
-    merged_expected (dict[str, tuple[int, str]] | None): Chosen set of that
-      merge (key -> size, sha256), or None.
+    merged_expected (dict[str, int] | None): Union of that merge (member
+      key -> size), or None.
     stage_exit (Callable[..., None]): The job's ``_stage_exit`` logger.
     log_fn (Callable[..., None] | None): Logger.
 
@@ -2932,7 +3138,9 @@ def _seal_guard_outcome(
     True
   """
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    chosen_set_mismatch,
+    _scan_compressed_archive_members_and_readable,
+    members_by_key,
+    members_short_of,
   )
 
   if tar_path in needs_merge:
@@ -2951,8 +3159,10 @@ def _seal_guard_outcome(
     return "seal_guard_merge"
   zst_path = tar_path + ".zst"
   if merged_expected is not None and os.path.isfile(zst_path):
-    reason = chosen_set_mismatch(zst_path, merged_expected)
-    if reason:
+    readable, placed = _scan_compressed_archive_members_and_readable(zst_path)
+    short = members_short_of(members_by_key(placed), merged_expected)
+    if short or not readable:
+      reason = f"member_short:{short[0]}" if short else "read_failed"
       _SEAL_GUARD_COUNTS["merge_fail"] += 1
       _log(
         f"ERROR seal guard merge verify failed tar={tar_path} zst={zst_path} "
@@ -3009,8 +3219,7 @@ def _day_close_migrate_legacy_gz(
 
   Runs at job entry, before ``day_close_is_complete`` (a gz-only day with no
   raw is already filesystem-complete). Entry predicates are T0/T1
-  (``legacy_gz_stage_case``). Then, in order: one seal worker -> yield
-  (``seal_workers_below_2``, rate-limited wait line); the boot whole-archive
+  (``legacy_gz_stage_case``). Then, in order: the boot whole-archive
   walk -> yield; hot path (append for the day, ingest/populate, tar lock) ->
   yield; the process-wide single flight and one seal slot; strict space
   admit (gz size, gz + zst size for a merge); the tar write lock
@@ -3083,17 +3292,6 @@ def _day_close_migrate_legacy_gz(
     _log(f"{head} result=yielded reason={reason}", log_fn=log_fn)
     return "yielded"
 
-  workers = int(cfg.get_archive_seal_parallel_workers())
-  if workers < 2:
-    _log_once_per_key(
-      _LEGACY_GZ_WAIT_LOG_STATE,
-      "seal_workers_below_2",
-      "queue_orchestrator migrate_legacy_gz wait reason=seal_workers_below_2 "
-      f"archive_seal_parallel_workers={workers}",
-      interval_s=_LEGACY_GZ_WAIT_LOG_INTERVAL_S,
-      log_fn=log_fn,
-    )
-    return _yield("seal_workers_below_2")
   if _BOOT_FULL_DISCOVER_PENDING.is_set():
     return _yield("full_discover_pending")
   append_hot = _day_close_append_or_hot_active(
@@ -3241,7 +3439,8 @@ def _run_day_close_job(
 
   Returns:
     str: Outcome token (``complete``, ``deferred_quiet``, ``incomplete_raw``,
-    ``skipped``, ``verify_failed``, ``yielded``, ``raw_gate_check_failed``).
+    ``skipped``, ``verify_failed``, ``yielded``, ``raw_gate_check_failed``,
+    ``reconcile_merge_failed``, ``seal_transient_read``).
 
   Raises:
     Exception: Never escapes: a stage re-raises a space error
@@ -3343,7 +3542,6 @@ def _run_day_close_job(
     from hpcperfstats.dbload.lib.conf_parser import (
       get_archive_zstd_level,
       get_archive_zstd_threads,
-      get_host_name_ext,
       get_local_timezone,
     )
     from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
@@ -3355,11 +3553,7 @@ def _run_day_close_job(
       DayCloseYieldError,
     )
     from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
-      DayRawRemovalCoordinator,
       unarchived_raw_for_day,
-    )
-    from hpcperfstats.dbload.lib.sync_timedb_ingest_readiness import (
-      stats_file_head_ingested_in_db,
     )
 
     close_old_connections()
@@ -3367,25 +3561,7 @@ def _run_day_close_job(
       os.path.normpath(tgz_archive_dir)
     )
     quiet = log_fn or (lambda *a, **k: None)
-    coord = DayRawRemovalCoordinator(
-      archive_data_dir=root,
-      host_name_ext=get_host_name_ext() or "",
-      tgz_archive_dir=tgz_archive_dir,
-      log_fn=quiet,
-      get_quarantine_skip_paths=lambda: set(),
-      ingest_ready_fn=stats_file_head_ingested_in_db,
-      on_handoff_to_ingest=lambda tar_norm, paths, reason: (
-        _handoff_retryable_paths_to_ingest(
-          job_store,
-          tar_norm,
-          paths,
-          tgz_archive_dir=tgz_archive_dir,
-          archive_data_dir=root,
-          reason=reason,
-          log_fn=quiet,
-        )
-      ),
-    )
+    coord = _day_removal_coordinator(job_store, root, tgz_archive_dir, quiet)
 
     def _stage_enter(name: str) -> None:
       """
@@ -3524,15 +3700,15 @@ def _run_day_close_job(
       except Exception:
         day_state = None
 
-    exhausted_fn = getattr(day_state, "reverify_exhausted", None)
-    if callable(exhausted_fn) and exhausted_fn():
+    spent_fn = getattr(day_state, "settle_spent_reverify_budget", None)
+    if callable(spent_fn) and spent_fn():
       _log(
         f"{action_required_tag('reverify_exhausted')}"
         f"ERROR: queue_orchestrator day_close reverify_cycles exhausted "
         f"day={day_token} (repairs keep reopening without a passing parity)",
         log_fn=log_fn,
       )
-      return "verify_failed"
+      return "reverify_exhausted"
     if _drop_empty_open_tar(coord, tar_path, log_fn=log_fn):
       tar_dropped = True
 
@@ -3587,9 +3763,10 @@ def _run_day_close_job(
 
     skip_merge_remaining_raw = False
     merged_this_claim = False
-    merged_expected: dict[str, tuple[int, str]] | None = None
+    merged_expected: dict[str, int] | None = None
     needs_merge: set[str] = set()
     space_denied: set[str] = set()
+    refused: dict[str, str] = {}
     # True only on H19 append_idle remaining path (not phase_done_sealed):
     # remaining already answered; do not re-find between seal and post_seal.
     # Cleared after raw_delete so tar_drop can re-probe (3J).
@@ -3711,8 +3888,10 @@ def _run_day_close_job(
       # the seal would refuse on every claim. A restart empties the set but
       # keeps the attempt count (DE-41), so the guard's own check asks too;
       # None (no valid map) leaves the decision to the seal.
+      # A tar that cannot be listed needs reconcile's repair step.
       if skip_merge_remaining_raw and not (
         os.path.normpath(tar_path) in _SEAL_GUARD_MERGE_DUE
+        or not _open_tar_lists(tar_path)
         or seal_guard_missing_members(tar_path)
       ):
         _log(
@@ -3793,6 +3972,29 @@ def _run_day_close_job(
               "reconcile_merge", result="fail", reason="merge_verify_failed"
             )
             return "seal_guard_merge_verify_failed"
+          if reconciled.reason == "merge_failed":
+            _SEAL_GUARD_COUNTS["merge_fail"] += 1
+            _log(
+              f"ERROR: queue_orchestrator day_close merge_failed day={day_token} "
+              f"zst={tar_path}.zst "
+              "(a member the open tar lacks could not be copied from it)",
+              log_fn=log_fn,
+            )
+            _stage_exit("reconcile_merge", result="fail", reason="merge_failed")
+            return "reconcile_merge_failed"
+          if not reconciled.success and reconciled.reason != "tar_missing":
+            if (
+              reconciled.action == "skip"
+              and reconciled.reason != "tar_unrecoverable"
+            ):
+              _stage_exit(
+                "reconcile_merge", result="yielded", reason=reconciled.reason
+              )
+              return "yielded"
+            _stage_exit(
+              "reconcile_merge", result="fail", reason=reconciled.reason
+            )
+            return "seal_refused"
           if reconciled.success and reconciled.action == "merge_and_seal":
             merged_this_claim = True
             merged_expected = reconciled.expected_members
@@ -3803,7 +4005,7 @@ def _run_day_close_job(
         except (DayCloseYieldError, SubprocessStopped) as exc:
           reason = str(getattr(exc, "reason", "") or "yield_requested")
           _stage_exit("reconcile_merge", result="yielded", reason=reason)
-          return "yielded"
+          return _transient_yield_outcome(reason)
         except Exception as exc:
           if is_space_error(exc):
             raise  # the job handler yields env:ENOSPC for this stage
@@ -3954,6 +4156,7 @@ def _run_day_close_job(
           log_fn=quiet,
           needs_merge_out=needs_merge,
           space_denied_out=space_denied,
+          refused_out=refused,
         )
       )
     finally:
@@ -3962,7 +4165,12 @@ def _run_day_close_job(
     if tar_path in space_denied:
       _stage_exit("seal", result="yielded", reason="env:ENOSPC")
       return "yielded"
-    early = _seal_guard_outcome(
+    early = _seal_refusal_outcome(
+      tar_path,
+      refused.get(tar_path, ""),
+      stage_exit=_stage_exit,
+      log_fn=quiet,
+    ) or _seal_guard_outcome(
       tar_path,
       needs_merge=needs_merge,
       merged_this_claim=merged_this_claim,
@@ -4017,26 +4225,45 @@ def _run_day_close_job(
 
     remaining_raw = _closed_raw_remains()
 
-    post_seal_ok = False
-    if os.path.isfile(tar_path) or os.path.isfile(tar_path + ".zst"):
+    def _post_seal_verify() -> bool:
+      """
+      Run the post-seal parity check as its stage.
+
+      Returns:
+        bool: True when tar and zst hold the same members.
+
+      Raises:
+        Exception: Only a space error is re-raised.
+
+      Examples:
+        >>> # nested helper inside _run_day_close_job
+        >>> None is None
+        True
+      """
       _stage_enter("post_seal_verify")
+      reason = "verify_false"
+      ok = False
       try:
-        post_seal_ok = bool(coord.run_post_seal_verify_sync(tar_path))
-        _stage_exit(
-          "post_seal_verify",
-          result="ok" if post_seal_ok else "fail",
-          **({} if post_seal_ok else {"reason": "verify_false"}),
-        )
+        ok = bool(coord.run_post_seal_verify_sync(tar_path))
       except Exception as exc:
+        if is_space_error(exc):
+          raise  # the job handler yields env:ENOSPC for this stage
+        reason = type(exc).__name__
         _log(
-          f"queue_orchestrator day_close post_seal_verify fail day={day_token} err={type(exc).__name__}",
+          "queue_orchestrator day_close post_seal_verify fail "
+          f"day={day_token} err={reason}",
           log_fn=log_fn,
         )
-        _stage_exit(
-          "post_seal_verify",
-          result="fail",
-          reason=type(exc).__name__,
-        )
+      _stage_exit(
+        "post_seal_verify",
+        result="ok" if ok else "fail",
+        **({} if ok else {"reason": reason}),
+      )
+      return ok
+
+    post_seal_ok = False
+    if os.path.isfile(tar_path) or os.path.isfile(tar_path + ".zst"):
+      post_seal_ok = _post_seal_verify()
 
     _stage_enter("raw_delete")
     deleted = int(coord.apply_batch_delete(tar_path) or 0)
@@ -4045,6 +4272,11 @@ def _run_day_close_job(
     if deleted > 0:
       progress.record(day_token, "raw_delete", 1)
     _stage_exit("raw_delete", result="ok")
+    # While the seal waits for raw to reach the tar the two may differ.
+    if not seal_deferred and _day_close_stage_failure(
+      day_token, "post_seal_verify", failed=not post_seal_ok
+    ):
+      return "error"
     zst_path = tar_path + ".zst"
     if (
       not remaining_raw
@@ -4085,13 +4317,19 @@ def _run_day_close_job(
           log_fn=quiet,
           needs_merge_out=needs_merge,
           space_denied_out=space_denied,
+          refused_out=refused,
         )
       finally:
         release_seal_slot(tar_path)
       if tar_path in space_denied:
         _stage_exit("seal", result="yielded", reason="env:ENOSPC")
         return "yielded"
-      early = _seal_guard_outcome(
+      early = _seal_refusal_outcome(
+        tar_path,
+        refused.get(tar_path, ""),
+        stage_exit=_stage_exit,
+        log_fn=quiet,
+      ) or _seal_guard_outcome(
         tar_path,
         needs_merge=needs_merge,
         merged_this_claim=merged_this_claim,
@@ -4110,32 +4348,16 @@ def _run_day_close_job(
       if not failed:
         progress.record(day_token, "sealed", 1)
       if os.path.isfile(tar_path) or os.path.isfile(zst_path):
-        _stage_enter("post_seal_verify")
-        try:
-          post_seal_ok = bool(coord.run_post_seal_verify_sync(tar_path))
-          _stage_exit(
-            "post_seal_verify",
-            result="ok" if post_seal_ok else "fail",
-            **({} if post_seal_ok else {"reason": "verify_false"}),
-          )
-        except Exception as exc:
-          post_seal_ok = False
-          _log(
-            "queue_orchestrator day_close post_seal_verify fail "
-            f"day={day_token} err={type(exc).__name__}",
-            log_fn=log_fn,
-          )
-          _stage_exit(
-            "post_seal_verify",
-            result="fail",
-            reason=type(exc).__name__,
-          )
+        post_seal_ok = _post_seal_verify()
     if post_seal_ok and os.path.isfile(zst_path) and os.path.isfile(tar_path):
       finish_fn = getattr(coord, "try_finish_tar_drop_if_ready", None)
       _stage_enter("tar_drop")
       try:
-        # Known remaining (incl. skip_merge cheap True): skip try_finish find.
-        if remaining_raw:
+        # Known remaining (incl. skip_merge cheap True): skip try_finish find,
+        # unless pressure lets a tar go whose remaining raw is all sealed.
+        if remaining_raw and not (
+          callable(finish_fn) and space.under_pressure(tar_path)
+        ):
           _stage_exit(
             "tar_drop",
             result="skip",
@@ -4145,13 +4367,16 @@ def _run_day_close_job(
           finish_fn(tar_path)
           tar_dropped = not os.path.isfile(tar_path)
           if tar_dropped:
-            remaining_raw = False
             progress.record(day_token, "tar_delete", 1)
             _log(
               f"queue_orchestrator day_close tar_drop day={day_token}",
               log_fn=log_fn,
             )
-            _stage_exit("tar_drop", result="ok")
+            _stage_exit(
+              "tar_drop",
+              result="ok",
+              reason="raw_sealed_under_pressure" if remaining_raw else "",
+            )
           else:
             remaining_raw = _closed_raw_remains()
             _stage_exit(
@@ -4526,6 +4751,63 @@ def _resolve_stranded_terminal_dead_letters(
   return moved
 
 
+def _retry_terminal_day_closes(
+  client: Any,
+  archive_data_dir: str,
+  *,
+  log_fn: Callable[..., None] | None,
+  now: float | None,
+) -> None:
+  """
+  Give terminal days another full attempt chain, at most weekly each.
+
+  Only a day whose archive files or whose code changed since it went terminal
+  is retried (``due_terminal_day_closes``): its entry is dropped, so the
+  cooldown cycles start over, and the day is enqueued. An unchanged day stays
+  held and says so once per retry interval.
+
+  Args:
+    client (Any): Job store.
+    archive_data_dir (str): Archive data root.
+    log_fn (Callable[..., None] | None): Optional logger.
+    now (float | None): Clock override (tests).
+
+  Returns:
+    None
+
+  Examples:
+    >>> _retry_terminal_day_closes(None, "/nope", log_fn=None, now=None)
+  """
+  kind = jq.JOB_KIND_DAY_CLOSE
+  for entry, changed in jq.due_terminal_day_closes(archive_data_dir, now=now):
+    identity = str(entry.get("identity") or "")
+    facts = f"identity={identity} reason={entry.get('reason')}"
+    if not changed:
+      _log_once_per_key(
+        _TERMINAL_HELD_LOG_STATE,
+        identity,
+        f"ERROR: queue_orchestrator dead_letter terminal_held kind={kind} "
+        f"{facts} "
+        "(retried once its tar, its zst or the build changes)",
+        interval_s=jq.TERMINAL_DAY_RETRY_S,
+        log_fn=log_fn or log_print,
+      )
+      continue
+    if not jq.remove_queue_dead_letter(
+      archive_data_dir, kind=kind, identity=identity
+    ):
+      continue
+    jq.write_job_payload_field(
+      client, kind=kind, identity=identity, name="attempt", value="0"
+    )
+    jq.enqueue_list_job(client, kind=kind, identity=identity, dedupe=True)
+    _log(
+      f"ERROR: queue_orchestrator dead_letter terminal_retry kind={kind} "
+      f"{facts} changed={changed}",
+      log_fn=log_fn,
+    )
+
+
 def _readmit_due_dead_letters(
   client: Any,
   archive_data_dir: str,
@@ -4541,7 +4823,8 @@ def _readmit_due_dead_letters(
   failure advances the entry's cycle. Batched by
   ``sync_dead_end_migration_batch``; report mode logs and changes nothing.
   Ingest and append entries whose raw file is gone are dropped first
-  (``drop_dead_letters_for_missing_raw``), readmitted or not.
+  (``drop_dead_letters_for_missing_raw``), readmitted or not. Terminal days
+  take ``_retry_terminal_day_closes``.
 
   Args:
     client (Any): Job store.
@@ -4571,6 +4854,8 @@ def _readmit_due_dead_letters(
     now=now,
     limit=cfg.get_sync_dead_end_migration_batch(),
   )
+  if not report:
+    _retry_terminal_day_closes(client, archive_data_dir, log_fn=log_fn, now=now)
   if report and due:
     _log(
       f"INFO: dead_end report would readmit dead_letters n={len(due)}",
@@ -6405,7 +6690,7 @@ def _drain_ingest_ready(
   Pop local claim/inflight maps only after a terminal ``get``. Bare
   ``TimeoutError`` (no rich stage/elapsed) leaves maps intact and does **not**
   soft-requeue (H7 thrash). Packed ``outcome=timeout`` / rich timeout escapes
-  soft-requeue without attempt bump.
+  soft-requeue without attempt bump, bounded by ``timeout_attempt``.
 
   Args:
     client (Any): job store.
@@ -6472,9 +6757,14 @@ def _drain_ingest_ready(
       )
       progress.record(day_tok, "ingest", 1)
       progress.record(day_tok, "timeout", 1)
-      _requeue_claimed_job_without_attempt_bump(
+      _requeue_bounded_without_attempt_bump(
         client,
+        kind=jq.JOB_KIND_INGEST,
         claim=claim,
+        counter="timeout_attempt",
+        cap=jq.job_max_attempts(),
+        reason=f"timeout:{getattr(exc, 'stage', '') or type(exc).__name__}",
+        archive_data_dir=archive_data_dir,
         log_fn=log_fn,
       )
       continue
@@ -6823,8 +7113,10 @@ def _append_batch_need(day: str, tar_path: str, take: int) -> int | None:
   reservations, under pressure or not. A refused batch stays parked.
   When the tar's filesystem can
   reflink the batch's raw files (``clone_capable``) an append shares their
-  blocks and writes only ``CLONE_HEADER_BYTES`` per member; otherwise (or
-  when unknown) it copies, so the raw byte total is reserved.
+  blocks and writes only ``CLONE_HEADER_BYTES`` per member, and it may use
+  ``space.CLONE_APPEND_HEADROOM_BYTES`` of the reserve, so a full disk never
+  keeps the oldest day from finishing; otherwise (or when unknown) it copies,
+  so the raw byte total is reserved.
 
   Args:
     day (str): Calendar day ``YYYY-MM-DD``.
@@ -6847,12 +7139,18 @@ def _append_batch_need(day: str, tar_path: str, take: int) -> int | None:
     return None
   first = _APPEND_DAY_LISTS.peek_first(day)
   sample = str(getattr(first, "identity", "") or "") or None
+  clones = bool(sample) and tca.clone_capable(tar_path, sample)
   raw = (
     take * tca.CLONE_HEADER_BYTES
-    if sample and tca.clone_capable(tar_path, sample)
+    if clones
     else _APPEND_DAY_LISTS.batch_bytes(day, take)
   )
-  if space.fits_hard_reserve(tar_path, restore + raw, restore_need=restore):
+  if space.fits_hard_reserve(
+    tar_path,
+    restore + raw,
+    restore_need=restore,
+    headroom=space.CLONE_APPEND_HEADROOM_BYTES if clones and not restore else 0,
+  ):
     return restore + raw
   space.log_deny("append", tar_path, restore + raw, reason="hard_reserve")
   return None
@@ -7026,6 +7324,158 @@ def _try_submit_pending_append_days(
   return submitted
 
 
+def _release_sealed_space(
+  client: Any,
+  tgz_archive_dir: str,
+  *,
+  log_fn: Callable[..., None] | None = None,
+) -> None:
+  """
+  Free what sealed days still hold, before any append, on a full disk.
+
+  A day with parked appends is not seal-quiet, so its day close never runs
+  and its raw stays although the ``.tar.zst`` holds it: on a disk that is
+  already full nothing would ever free the first byte. Oldest day first, each
+  verified day with a sealed copy runs the normal raw delete (sealed map
+  covers the raw, DB gate, unchanged) and tar drop (every raw file left is
+  sealed); a day whose day close is running is skipped. Stops once the hard
+  reserve is free again.
+
+  Args:
+    client (Any): Job store.
+    tgz_archive_dir (str): Daily archive directory.
+    log_fn (Callable[..., None] | None): Optional logger.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _release_sealed_space(None, "/nonexistent")
+  """
+  root = str(getattr(client, "archive_dir", "") or "")
+  if not root:
+    return
+  from hpcperfstats.dbload.lib.sync_timedb_day_raw_removal import (
+    PHASE_DELETING,
+    PHASE_VERIFICATION_COMPLETE,
+    RawGateCheckError,
+  )
+
+  try:
+    days = sorted(
+      name.removesuffix(".tar.zst")
+      for name in os.listdir(tgz_archive_dir)
+      if name.endswith(".tar.zst")
+    )
+  except OSError:
+    return
+  coord = _day_removal_coordinator(client, root, tgz_archive_dir, log_fn)
+  visited = deleted = dropped = 0
+  for day in days:
+    if shutdown_requested() or not space.below_hard_reserve(tgz_archive_dir):
+      break
+    tar_path = os.path.normpath(os.path.join(tgz_archive_dir, f"{day}.tar"))
+    if (
+      not os.path.isfile(
+        os.path.join(root, ".sync_timedb_day_raw_removal", f"{day}.json")
+      )
+      or client.inflight_contains(jq.JOB_KIND_DAY_CLOSE, tar_path)
+      or tar_seal_in_progress(tar_path)
+    ):
+      continue
+    try:
+      if coord.phase(tar_path) not in (
+        PHASE_VERIFICATION_COMPLETE,
+        PHASE_DELETING,
+      ):
+        continue
+      visited += 1
+      had_tar = os.path.isfile(tar_path)
+      deleted += int(coord.apply_batch_delete(tar_path) or 0)
+      coord.try_finish_tar_drop_if_ready(tar_path)
+      dropped += had_tar and not os.path.isfile(tar_path)
+    except (OSError, RuntimeError, RawGateCheckError) as exc:
+      _log(
+        f"WARN: queue_orchestrator space_release day={day} "
+        f"err={type(exc).__name__}",
+        log_fn=log_fn,
+      )
+  _log(
+    f"queue_orchestrator space_release days={visited} raw_deleted={deleted} "
+    f"tars_dropped={dropped} "
+    f"free={budget.format_bytes(budget.free_bytes(tgz_archive_dir))}",
+    log_fn=log_fn,
+  )
+
+
+def _run_space_release(client: Any, tgz_archive_dir: str) -> None:
+  """
+  Thread body: run one ``_release_sealed_space`` pass and log any error.
+
+  Args:
+    client (Any): Job store.
+    tgz_archive_dir (str): Daily archive directory.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _run_space_release(None, "/nonexistent")
+  """
+  from django.db import close_old_connections
+
+  tel.set_thread_role("space-release")
+  try:
+    close_old_connections()
+    _release_sealed_space(client, tgz_archive_dir, log_fn=log_print)
+  except Exception as exc:
+    _log(
+      f"WARN: queue_orchestrator space_release err={type(exc).__name__}: {exc}",
+      log_fn=log_print,
+    )
+  finally:
+    close_old_connections()
+    _SPACE_RELEASE_STATE["at"] = time.monotonic()
+
+
+def _space_release_holds_appends(client: Any, tgz_archive_dir: str) -> bool:
+  """
+  Start a space release when the disk is full; True while appends must wait.
+
+  The pass runs on its own thread (it deletes raw and lists tars), so the
+  append coordinator keeps draining and beating; at most one runs at a time,
+  and the next one starts ``SPACE_RELEASE_INTERVAL_S`` after it ended.
+
+  Args:
+    client (Any): Job store.
+    tgz_archive_dir (str): Daily archive directory.
+
+  Returns:
+    bool: True while a pass runs.
+
+  Examples:
+    >>> _space_release_holds_appends(None, "/nonexistent")
+    False
+  """
+  global _space_release_thread
+  with _space_release_lock:
+    if _space_release_thread is not None and _space_release_thread.is_alive():
+      return True
+    last = _SPACE_RELEASE_STATE["at"]
+    if not space.below_hard_reserve(tgz_archive_dir) or (
+      last is not None and time.monotonic() - last < SPACE_RELEASE_INTERVAL_S
+    ):
+      return False
+    _space_release_thread = threading.Thread(
+      target=_run_space_release,
+      args=(client, tgz_archive_dir),
+      name="space-release",
+      daemon=True,
+    )
+    _space_release_thread.start()
+    return True
+
+
 def _fill_append_slots(
   client: Any,
   *,
@@ -7098,6 +7548,8 @@ def _fill_append_slots(
       return 0
     fill_cap = min(2, max(1, fill_cap))
     _emit_mem_telem_event("admit_alone", None, alone_progress=True)
+  if _space_release_holds_appends(client, tgz_archive_dir):
+    return 0
   allowed_day = _select_append_day(tgz_archive_dir)
   while len(inflight) < fill_cap:
     submitted += _try_submit_pending_append_days(
@@ -7731,7 +8183,8 @@ def _drain_day_close_ready(
   Collect finished day_close futures; ACK only filesystem+age complete.
 
   ``deferred_quiet``, ``incomplete_raw``, ``yielded``, and ``skipped`` requeue
-  without an attempt bump; ``raw_gate_check_failed`` too, bounded by the
+  without an attempt bump; ``raw_gate_check_failed``,
+  ``reconcile_merge_failed`` and ``seal_transient_read`` too, bounded by the
   ``env_defer`` counter. ``verify_failed`` and exceptions retry or
   dead-letter. ``_DAY_CLOSE_YIELD_BUMP_OUTCOMES`` yield with the backoff and
   bump the attempt (the dead-letter cooldown bounds them);
@@ -7831,7 +8284,11 @@ def _drain_day_close_ready(
         log_fn=log_fn,
       )
       continue
-    if outcome == "raw_gate_check_failed":
+    if outcome in (
+      "raw_gate_check_failed",
+      "reconcile_merge_failed",
+      "seal_transient_read",
+    ):
       saw_cooperative = True
       progress.record(day_tok, "yielded", 1)
       tracker.record_yield_backoff(identity)
@@ -7841,7 +8298,7 @@ def _drain_day_close_ready(
         claim=claim,
         counter="env_defer",
         cap=cfg.get_sync_noprogress_escalate_after(),
-        reason="env:raw_gate_check_failed",
+        reason=f"env:{outcome}",
         archive_data_dir=archive_data_dir,
         log_fn=log_fn,
       )

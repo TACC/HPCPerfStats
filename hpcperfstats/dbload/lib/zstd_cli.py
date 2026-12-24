@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import io
 import json
 import mmap
@@ -51,6 +52,7 @@ from hpcperfstats.dbload.lib.file_locking import (
   try_file_write_lock,
 )
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.dbload.lib.sync_timedb_negative_states import is_space_error
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   recover_interrupted_append,
 )
@@ -1341,6 +1343,7 @@ def decompress_compressed_to_tar(
 
   Raises:
     SubprocessStopped: Shutdown stopped or refused the restore.
+    OSError: The filesystem filled up during the restore (ENOSPC).
 
   Examples:
     >>> decompress_compressed_to_tar(0)  # doctest: +SKIP
@@ -1420,6 +1423,9 @@ def decompress_compressed_to_tar(
     Returns:
       bool: True or False for this check.
 
+    Raises:
+      OSError: The filesystem filled up; the partial is removed.
+
     Examples:
       >>> _run_owned_restore()  # doctest: +SKIP
     """
@@ -1452,8 +1458,17 @@ def decompress_compressed_to_tar(
       return False
     try:
       _decompress_to_path(compressed_path, tmp_path, thread_count, offset)
-    except OSError, subprocess.CalledProcessError, ValueError, RuntimeError:
+    except (
+      OSError,
+      subprocess.CalledProcessError,
+      ValueError,
+      RuntimeError,
+    ) as exc:
       discard_restore_partial(tmp_path)
+      if is_space_error(exc):
+        raise OSError(
+          errno.ENOSPC, os.strerror(errno.ENOSPC), tmp_path
+        ) from exc
       return False
     if not _verify_uncompressed_tar_readable(tmp_path):
       discard_restore_partial(tmp_path)

@@ -31,6 +31,7 @@ def _idle_pass_env(monkeypatch):
   monkeypatch.setattr(
     qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
   )
+  monkeypatch.setattr(qo, "_correct_day_remainders", lambda *a: None)
   monkeypatch.setattr(qo, "_readmit_due_dead_letters", lambda *a, **k: 0)
   monkeypatch.setattr(qo, "sweep_dead_archive_scratch", lambda *a, **k: 0)
   monkeypatch.setattr(jq, "enqueue_list_job", lambda *a, **k: True)

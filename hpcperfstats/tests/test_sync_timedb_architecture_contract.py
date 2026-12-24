@@ -1285,11 +1285,15 @@ def test_append_dead_letter_reason_carries_outcome(tmp_path):
 def test_release_steps_run_before_consume_steps(tmp_path, monkeypatch):
   """A16: with a sealed copy, raw delete (release) runs before the reseal."""
   from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
+  from hpcperfstats.tests.test_sync_timedb_queue_orchestrator import (
+    _write_day_tar,
+    _write_day_zst,
+  )
 
   daily = tmp_path / "daily"
   daily.mkdir()
-  (daily / "2020-01-11.tar").write_bytes(b"tar")
-  (daily / "2020-01-11.tar.zst").write_bytes(b"zst")
+  _write_day_tar(daily / "2020-01-11.tar")
+  _write_day_zst(daily / "2020-01-11.tar.zst")
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
   monkeypatch.setattr(

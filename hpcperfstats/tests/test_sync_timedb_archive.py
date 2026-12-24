@@ -702,67 +702,40 @@ def test_reconcile_noop_when_maps_equivalent(tmp_path):
   assert not tar_path.is_file()
 
 
+def _merge_day(tmp_path, day, rows):
+  """Open tar holding ``base.txt`` and a zst holding ``rows`` as well."""
+  tar_path = tmp_path / f"{day}.tar"
+  zst_path = tmp_path / f"{day}.tar.zst"
+  _g6_tar(tar_path, [(n, d, 1) for n, d in rows.items()])
+  subprocess.run(
+    ["zstd", "-q", "-f", "-o", str(zst_path), str(tar_path)], check=True
+  )
+  _g6_tar(tar_path, [("base.txt", b"base", 1)])
+  return tar_path, zst_path
+
+
 def test_rebuild_union_does_not_call_tarfile_getmember(tmp_path, monkeypatch):
-  """Union rewrite copies via GNU tar; TarFile.getmember stays unused."""
-  import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  """The merge extracts via GNU tar; TarFile.getmember stays unused."""
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     rebuild_daily_tar_member_union_in_place,
   )
 
-  tar_path = tmp_path / "2024-04-10.tar"
-  zst_path = tmp_path / "2024-04-10.tar.zst"
-  names = []
-  with tarfile.open(tar_path, "w") as tf:
-    for i in range(8):
-      p = tmp_path / (f"m{i}.txt")
-      p.write_text("x" * (i + 1))
-      tf.add(str(p), arcname=p.name)
-      names.append(p.name)
-  calls = {"n": 0}
-  real_getmember = tarfile.TarFile.getmember
+  rows = {f"m{i}.txt": b"x" * (i + 1) for i in range(8)}
+  tar_path, zst_path = _merge_day(tmp_path, "2024-04-10", rows)
 
-  def _spy(self, name):
-    calls["n"] += 1
-    return real_getmember(self, name)
+  def no_getmember(self, name):
+    raise AssertionError(f"getmember({name})")
 
-  monkeypatch.setattr(tarfile.TarFile, "getmember", _spy)
-  write_opens = {"n": 0}
-  real_open = tarfile.open
-
-  def _open(*a, **k):
-    mode = k.get("mode")
-    if mode is None and len(a) > 1:
-      mode = a[1]
-    if str(mode or "r").startswith("w"):
-      write_opens["n"] += 1
-    return real_open(*a, **k)
-
-  monkeypatch.setattr(tarfile, "open", _open)
-  monkeypatch.setattr(
-    helpers,
-    "verify_tar_archive_readable",
-    lambda *_a, **_k: True,
-  )
-  monkeypatch.setattr(
-    helpers,
-    "invalidate_after_daily_tar_mutation",
-    lambda *_a, **_k: None,
-  )
-  union = {name: (tmp_path / name).stat().st_size for name in names}
-  ok = rebuild_daily_tar_member_union_in_place(
+  monkeypatch.setattr(tarfile.TarFile, "getmember", no_getmember)
+  assert rebuild_daily_tar_member_union_in_place(
     str(tar_path),
     str(zst_path),
-    union,
-    log_fn=lambda *a, **k: None,
-    stall_warn_s=9999,
-    stall_yield_s=99999,
+    {n: len(d) for n, d in rows.items()},
+    log_fn=None,
   )
-  assert ok is True
-  assert calls["n"] == 0
-  assert write_opens["n"] == 0
   with tarfile.open(tar_path, "r") as tf:
-    rebuilt = {m.name: int(m.size) for m in tf.getmembers() if m.isfile()}
-  assert rebuilt == union
+    merged = {m.name: int(m.size) for m in tf.getmembers() if m.isfile()}
+  assert merged == {"base.txt": 4, **{n: len(d) for n, d in rows.items()}}
 
 
 def test_rebuild_union_stage_progress_advancing_true(tmp_path, monkeypatch):
@@ -772,21 +745,10 @@ def test_rebuild_union_stage_progress_advancing_true(tmp_path, monkeypatch):
     rebuild_daily_tar_member_union_in_place,
   )
 
-  tar_path = tmp_path / "2024-04-01.tar"
-  zst_path = tmp_path / "2024-04-01.tar.zst"
-  a = tmp_path / "a.txt"
-  b = tmp_path / "b.txt"
-  a.write_text("aaa")
-  b.write_text("bbbb")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(a), arcname="a.txt")
-    tf.add(str(b), arcname="b.txt")
+  rows = {"a.txt": b"aaa", "b.txt": b"bbbb"}
+  tar_path, zst_path = _merge_day(tmp_path, "2024-04-01", rows)
+  monkeypatch.setattr(helpers, "UNION_APPEND_BATCH_MEMBERS", 1)
   logs = []
-  monkeypatch.setattr(
-    helpers,
-    "verify_tar_archive_readable",
-    lambda *_a, **_k: True,
-  )
   monkeypatch.setattr(
     helpers,
     "invalidate_after_daily_tar_mutation",
@@ -795,7 +757,7 @@ def test_rebuild_union_stage_progress_advancing_true(tmp_path, monkeypatch):
   ok = rebuild_daily_tar_member_union_in_place(
     str(tar_path),
     str(zst_path),
-    {"a.txt": len("aaa"), "b.txt": len("bbbb")},
+    {n: len(d) for n, d in rows.items()},
     log_fn=lambda msg, **k: logs.append(str(msg)),
     stall_warn_s=9999,
     stall_yield_s=99999,
@@ -813,15 +775,9 @@ def test_rebuild_union_stall_warn_without_yield(tmp_path, monkeypatch):
     rebuild_daily_tar_member_union_in_place,
   )
 
-  tar_path = tmp_path / "2024-04-02.tar"
-  zst_path = tmp_path / "2024-04-02.tar.zst"
-  a = tmp_path / "a.txt"
-  b = tmp_path / "b.txt"
-  a.write_text("aaa")
-  b.write_text("bbbb")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(a), arcname="a.txt")
-    tf.add(str(b), arcname="b.txt")
+  rows = {"a.txt": b"aaa", "b.txt": b"bbbb"}
+  tar_path, zst_path = _merge_day(tmp_path, "2024-04-02", rows)
+  monkeypatch.setattr(helpers, "UNION_APPEND_BATCH_MEMBERS", 1)
   clock = {"t": 0.0}
 
   def _mono():
@@ -831,11 +787,6 @@ def test_rebuild_union_stall_warn_without_yield(tmp_path, monkeypatch):
     if done == 1:
       clock["t"] = 150.0
 
-  monkeypatch.setattr(
-    helpers,
-    "verify_tar_archive_readable",
-    lambda *_a, **_k: True,
-  )
   monkeypatch.setattr(
     helpers,
     "invalidate_after_daily_tar_mutation",
@@ -850,7 +801,7 @@ def test_rebuild_union_stall_warn_without_yield(tmp_path, monkeypatch):
   ok = rebuild_daily_tar_member_union_in_place(
     str(tar_path),
     str(zst_path),
-    {"a.txt": len("aaa"), "b.txt": len("bbbb")},
+    {n: len(d) for n, d in rows.items()},
     log_fn=lambda msg, **k: logs.append(str(msg)),
     monotonic_fn=_mono,
     stall_warn_s=120.0,
@@ -872,15 +823,9 @@ def test_rebuild_union_stall_confirm_yield(tmp_path, monkeypatch):
     DayCloseYieldError,
   )
 
-  tar_path = tmp_path / "2024-04-03.tar"
-  zst_path = tmp_path / "2024-04-03.tar.zst"
-  a = tmp_path / "a.txt"
-  b = tmp_path / "b.txt"
-  a.write_text("aaa")
-  b.write_text("bbbb")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(a), arcname="a.txt")
-    tf.add(str(b), arcname="b.txt")
+  rows = {"a.txt": b"aaa", "b.txt": b"bbbb"}
+  tar_path, zst_path = _merge_day(tmp_path, "2024-04-03", rows)
+  monkeypatch.setattr(helpers, "UNION_APPEND_BATCH_MEMBERS", 1)
   clock = {"t": 0.0}
 
   def _mono():
@@ -891,11 +836,6 @@ def test_rebuild_union_stall_confirm_yield(tmp_path, monkeypatch):
       clock["t"] = 2000.0
 
   monkeypatch.setattr(
-    helpers,
-    "verify_tar_archive_readable",
-    lambda *_a, **_k: True,
-  )
-  monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation."
     "check_day_close_yield_or_continue",
     lambda *a, **k: (_mono(), False),
@@ -904,7 +844,7 @@ def test_rebuild_union_stall_confirm_yield(tmp_path, monkeypatch):
     rebuild_daily_tar_member_union_in_place(
       str(tar_path),
       str(zst_path),
-      {"a.txt": len("aaa"), "b.txt": len("bbbb")},
+      {n: len(d) for n, d in rows.items()},
       log_fn=lambda *a, **k: None,
       monotonic_fn=_mono,
       stall_warn_s=120.0,
@@ -921,16 +861,9 @@ def test_rebuild_union_progress_resets_stall_timer(tmp_path, monkeypatch):
     rebuild_daily_tar_member_union_in_place,
   )
 
-  tar_path = tmp_path / "2024-04-04.tar"
-  zst_path = tmp_path / "2024-04-04.tar.zst"
-  files = []
-  for name in ("a.txt", "b.txt", "c.txt"):
-    p = tmp_path / name
-    p.write_text(name)
-    files.append(p)
-  with tarfile.open(tar_path, "w") as tf:
-    for p in files:
-      tf.add(str(p), arcname=p.name)
+  rows = {"a.txt": b"a", "b.txt": b"b", "c.txt": b"c"}
+  tar_path, zst_path = _merge_day(tmp_path, "2024-04-04", rows)
+  monkeypatch.setattr(helpers, "UNION_APPEND_BATCH_MEMBERS", 1)
   clock = {"t": 0.0}
 
   def _mono():
@@ -944,11 +877,6 @@ def test_rebuild_union_progress_resets_stall_timer(tmp_path, monkeypatch):
 
   monkeypatch.setattr(
     helpers,
-    "verify_tar_archive_readable",
-    lambda *_a, **_k: True,
-  )
-  monkeypatch.setattr(
-    helpers,
     "invalidate_after_daily_tar_mutation",
     lambda *_a, **_k: None,
   )
@@ -960,7 +888,7 @@ def test_rebuild_union_progress_resets_stall_timer(tmp_path, monkeypatch):
   ok = rebuild_daily_tar_member_union_in_place(
     str(tar_path),
     str(zst_path),
-    {p.name: p.stat().st_size for p in files},
+    {n: len(d) for n, d in rows.items()},
     log_fn=lambda *a, **k: None,
     monotonic_fn=_mono,
     stall_warn_s=120.0,
@@ -1424,47 +1352,27 @@ def test_replace_corrupt_decompress_outside_write_lock(monkeypatch, tmp_path):
   assert verify_tar_archive_readable(str(tar_path))
 
 
-def test_rebuild_union_member_copy_outside_write_lock(tmp_path, monkeypatch):
-  """Union member copy must not hold exclusive write lock on the daily tar."""
+def test_rebuild_union_extract_outside_write_lock(tmp_path, monkeypatch):
+  """The zst extract must not hold the daily tar's exclusive write lock."""
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
   from hpcperfstats.dbload.lib.file_locking import try_file_write_lock
-  from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
-    rebuild_daily_tar_member_union_in_place,
-  )
 
-  tar_path = tmp_path / "2024-05-01.tar"
-  zst_path = tmp_path / "2024-05-01.tar.zst"
-  member = tmp_path / "m.txt"
-  member.write_text("hello")
-  with tarfile.open(tar_path, "w") as tf:
-    tf.add(str(member), arcname="m.txt")
-  zst_path.write_text("unused")
+  tar_path, zst_path = _merge_day(tmp_path, "2024-05-01", {"m.txt": b"hello"})
   lock_free = []
-  real_copy = helpers._copy_union_member_into_tar
+  real_extract = helpers._extract_member_copies
 
-  def _tracking_copy(*args, **kwargs):
+  def _tracking_extract(*args, **kwargs):
     try:
       with try_file_write_lock(str(tar_path)):
         lock_free.append(True)
     except TimeoutError:
       lock_free.append(False)
-    return real_copy(*args, **kwargs)
+    return real_extract(*args, **kwargs)
 
-  monkeypatch.setattr(helpers, "_copy_union_member_into_tar", _tracking_copy)
-  monkeypatch.setattr(
-    helpers,
-    "invalidate_after_daily_tar_mutation",
-    lambda *_a, **_k: None,
+  monkeypatch.setattr(helpers, "_extract_member_copies", _tracking_extract)
+  assert helpers.rebuild_daily_tar_member_union_in_place(
+    str(tar_path), str(zst_path), {"m.txt": 5}, log_fn=None
   )
-  ok = rebuild_daily_tar_member_union_in_place(
-    str(tar_path),
-    str(zst_path),
-    {"m.txt": member.stat().st_size},
-    log_fn=lambda *a, **k: None,
-    stall_warn_s=9999,
-    stall_yield_s=99999,
-  )
-  assert ok is True
   assert lock_free == [True]
 
 
@@ -9909,14 +9817,12 @@ def _reconcile(tar, zst):
 
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
-@pytest.mark.parametrize(
-  "tar_mtime,zst_mtime,winner",
-  [(200, 100, "tar"), (100, 200, "zst"), (100, 100, "zst")],
-)
-def test_reconcile_union_tie_rules_match_gz_merge(
-  tmp_path, tar_mtime, zst_mtime, winner
+@pytest.mark.parametrize("tar_mtime,zst_mtime", [(200, 100), (100, 200)])
+def test_reconcile_union_keeps_an_equal_size_tar_copy(
+  tmp_path, tar_mtime, zst_mtime
 ):
-  """Q20: size tie -> newer member mtime, full tie -> the zst copy."""
+  """The merge covers keys by size, like the seal guard: an equal-size tar
+  copy is never replaced, whatever its mtime."""
   tar, zst = _g6_day(
     tmp_path,
     [("h/a", b"Z" * 10, zst_mtime), ("h/z", b"zz", 1)],
@@ -9925,12 +9831,8 @@ def test_reconcile_union_tie_rules_match_gz_merge(
   res = _reconcile(tar, zst)
   assert res.success and res.action == "merge_and_seal"
   with tarfile.open(tar) as tf:
-    data = {
-      m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()
-    }
-  want = b"T" * 10 if winner == "tar" else b"Z" * 10
-  assert data["h/a"] == want
-  assert set(data) == {"h/a", "h/b", "h/z"}
+    data = [(m.name, tf.extractfile(m).read()) for m in tf.getmembers()]
+  assert data == [("h/a", b"T" * 10), ("h/b", b"bb"), ("h/z", b"zz")]
 
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
@@ -9949,7 +9851,7 @@ def test_seal_guard_merge_tie_rules(tmp_path):
 
 @pytest.mark.skipif(not shutil.which("zstd"), reason="zstd not on PATH")
 def test_seal_guard_merge_verify_failure_keeps_both(tmp_path, monkeypatch):
-  """Pass-1 mismatch: old tar and old zst unchanged; merge_verify_failed."""
+  """A merge that left a member short is never sealed over the old zst."""
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
 
   tar, zst = _g6_day(
@@ -9958,13 +9860,8 @@ def test_seal_guard_merge_verify_failure_keeps_both(tmp_path, monkeypatch):
     [("h/a", b"T" * 10, 9), ("h/b", b"bb", 1)],
   )
   tar_before, zst_before = tar.read_bytes(), zst.read_bytes()
-  real = helpers.rebuild_daily_tar_member_union_in_place
-
-  def wrong_source(*args, union_sources=None, **kw):
-    return real(*args, union_sources={**union_sources, "h/a": "zst"}, **kw)
-
   monkeypatch.setattr(
-    helpers, "rebuild_daily_tar_member_union_in_place", wrong_source
+    helpers, "rebuild_daily_tar_member_union_in_place", lambda *_a, **_k: True
   )
   res = _reconcile(tar, zst)
   assert not res.success and res.reason == "merge_verify_failed"
@@ -10033,11 +9930,18 @@ h.atomic_seal_tar_to_zst(
   ],
 )
 def test_seal_guard_merge_kill_at_every_step(tmp_path, monkeypatch, step):
-  """S1-S7: a kill at the union replace or the seal replace loses no member."""
+  """A kill at the append journal or the seal replace loses no member.
+
+  A claim that finds the killed append's journal rolls it back and yields
+  once; the next one merges.
+  """
   import signal
   import sys
 
   import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
+  from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
+    DayCloseYieldError,
+  )
 
   monkeypatch.setattr(helpers, "archive_space_admit", lambda *a, **k: True)
   tar, zst = _g6_day(
@@ -10056,7 +9960,9 @@ def test_seal_guard_merge_kill_at_every_step(tmp_path, monkeypatch, step):
   assert proc.returncode == -signal.SIGKILL, (step, proc.stderr)
   for tmp in tmp_path.glob("*.tmp"):
     tmp.unlink()
-  _reconcile(tar, zst)
+  with contextlib.suppress(DayCloseYieldError):
+    _reconcile(tar, zst)
+  assert _reconcile(tar, zst).success
   out = atomic_seal_tar_to_zst(
     str(tar), str(zst), 1, 3, keep_uncompressed_tar=True, log_fn=None
   )

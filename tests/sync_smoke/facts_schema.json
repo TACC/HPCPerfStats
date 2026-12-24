@@ -390,6 +390,194 @@
         }
       ]
     },
+    "stuck_days": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/skipped"
+        },
+        {
+          "type": "object",
+          "description": "what keeps past days from sealing or dropping their tar",
+          "required": [
+            "open_tars",
+            "append_pending",
+            "reverify",
+            "reverify_cap",
+            "held_files",
+            "held_files_truncated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "open_tars": {
+              "type": "array",
+              "description": "every day with a .tar",
+              "items": {
+                "type": "object",
+                "required": [
+                  "day",
+                  "ended_s",
+                  "restored",
+                  "sealed"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {
+                    "$ref": "#/$defs/day"
+                  },
+                  "ended_s": {
+                    "type": "number",
+                    "description": "seconds since the day's local end"
+                  },
+                  "restored": {
+                    "type": "boolean",
+                    "description": "carries a live restored-tar marker"
+                  },
+                  "sealed": {
+                    "type": "boolean",
+                    "description": "a .tar.zst is beside it"
+                  }
+                }
+              }
+            },
+            "append_pending": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "day",
+                  "since"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {
+                    "$ref": "#/$defs/day"
+                  },
+                  "since": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "oldest live dead letter of the day; null for queued appends only"
+                  }
+                }
+              }
+            },
+            "reverify": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "day",
+                  "cycles"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "day": {
+                    "$ref": "#/$defs/day"
+                  },
+                  "cycles": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "reverify_cap": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "description": "sync_noprogress_escalate_after (conf_parser)"
+            },
+            "held_files": {
+              "type": "array",
+              "description": "raw files that keep failing for a retryable reason and hold their day",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "day",
+                  "size",
+                  "source",
+                  "failure_class",
+                  "reason",
+                  "error_detail",
+                  "attempt",
+                  "cycle",
+                  "first_recorded_at",
+                  "last_recorded_at"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "day": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "size": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "enum": [
+                      "dead_letter",
+                      "quarantine"
+                    ]
+                  },
+                  "failure_class": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "error_detail": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "attempt": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "cycle": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "first_recorded_at": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "last_recorded_at": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "held_files_truncated": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
+    },
     "late_hold": {
       "oneOf": [
         {"$ref": "#/$defs/skipped"},

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import errno
 import os
+import subprocess
 from typing import Any
 
 from hpcperfstats.dbload.lib.daemon_telemetry import make_action_required_tag
@@ -131,7 +132,8 @@ def is_space_error(exc: BaseException | None) -> bool:
   bump) where EIO or EBUSY must still fail. The chain is walked the way a
   traceback prints it (``__cause__``, else ``__context__`` unless suppressed
   by ``raise ... from None``), so a wrapper raised while handling ENOSPC
-  counts too.
+  counts too, as does a child (``CalledProcessError``) whose stderr names a
+  space errno.
 
   Args:
     exc (BaseException | None): Exception to classify; None is not one.
@@ -144,10 +146,18 @@ def is_space_error(exc: BaseException | None) -> bool:
     True
     >>> is_space_error(OSError(5, "Input/output error"))
     False
+    >>> import subprocess
+    >>> full = "zstd: error 70 : Write error : No space left on device"
+    >>> is_space_error(subprocess.CalledProcessError(70, "zstd", stderr=full))
+    True
   """
   seen: set[int] = set()
   while exc is not None and id(exc) not in seen:
     if isinstance(exc, OSError) and exc.errno in SPACE_ERRNOS:
+      return True
+    if isinstance(exc, subprocess.CalledProcessError) and any(
+      os.strerror(code) in str(exc.stderr or "") for code in SPACE_ERRNOS
+    ):
       return True
     seen.add(id(exc))
     exc = exc.__cause__ or (
@@ -350,10 +360,21 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     "legacy_gz_fail": "yield_attempt_bump",
     "seal_guard_merge": "yield_attempt_bump",
     "seal_guard_merge_verify_failed": "yield_attempt_bump",
+    # The seal (or the reconcile before it) refused for a reason of the
+    # day's own files: zst byte sum above the tar's, or a tar no repair reads.
+    "seal_refused": "yield_attempt_bump",
     "seal_guard_after_merge": "dead_letter_now",
+    # Repairs kept reopening the day without a passing parity: the budget is
+    # reset and the day waits out the dead-letter cooldown.
+    "reverify_exhausted": "dead_letter_now",
     # The raw gate could not list the day or read the open tar: tar kept,
     # requeued without an attempt bump, bounded by ``env_defer``.
     "raw_gate_check_failed": "env_requeue",
+    # A sealed member the open tar lacks could not be copied from the zst:
+    # both files kept, requeued like the raw gate, never sealed over.
+    "reconcile_merge_failed": "env_requeue",
+    # The existing zst could not be judged, or changed, during the seal.
+    "seal_transient_read": "env_requeue",
   },
   # Day-removal manifest entry statuses (raw still on disk).
   "day_removal_status": {

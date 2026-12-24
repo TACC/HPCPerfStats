@@ -112,6 +112,9 @@ HANDLED_ELSEWHERE = frozenset(
     "CODON-PARSE-FAILED",
     "ACTION-REQUIRED",
     "SEAL-GUARD-MERGE",
+    "SEAL-ZST-EXCEEDS-TAR",
+    "TAR-KEY-COLLISION",
+    "APPEND-SMALLER-COPY",
     *ACTION_SOURCES,
     *(s.id for s in SIGNATURES if s.kind == "forbidden"),
   }
@@ -2349,6 +2352,188 @@ def check_seal_guard_merge(ctx: TierContext) -> list[Finding]:
   ]
 
 
+_EXIT_REASON_RE = re.compile(r" reason=(\S+)")
+
+
+def check_seal_false_ok(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SEAL-FALSE-OK``: a stage said ok and the next one disproved it.
+
+  ``seal result=ok`` followed by a failed post-seal parity, or
+  ``reconcile_merge result=ok`` followed by a seal guard refusal, for one
+  day. Once can be a transient read, so it warns; twice for one day fails.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: One finding.
+
+  Examples:
+    >>> check_seal_false_ok(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SEAL-FALSE-OK"
+  said_ok: dict[tuple[str, str], bool] = {}
+  hits: dict[str, list[Record]] = {}
+  for r in ctx.of_kind("stage_exit"):
+    day, stage = r.tokens.get("day", ""), r.tokens.get("stage", "")
+    m = _EXIT_REASON_RE.search(r.message)
+    reason = m[1] if m else ""
+    result = r.tokens.get("result")
+    if stage == "post_seal_verify":
+      if said_ok.pop((day, "seal"), False) and result == "fail":
+        hits.setdefault(day, []).append(r)
+    elif stage == "seal":
+      merged = said_ok.pop((day, "reconcile_merge"), False)
+      if merged and reason == "seal_guard_merge":
+        hits.setdefault(day, []).append(r)
+      said_ok[day, stage] = (
+        result == "ok" and reason != "deferred_raw_not_in_tar"
+      )
+    elif stage == "reconcile_merge":
+      said_ok[day, stage] = result == "ok"
+  if not hits:
+    return [finding(cid, "info", "no stage reported a false ok")]
+  worst = max(len(rows) for rows in hits.values())
+  return [
+    finding(
+      cid,
+      "fail" if worst > 1 else "warn",
+      f"{len(hits)} day(s) logged a stage as ok that the next stage"
+      f" disproved: {', '.join(sorted(hits)[:5])}",
+      evidence=[rows[-1] for rows in hits.values()][:5],
+    )
+  ]
+
+
+def check_seal_refused(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SEAL-REFUSED``: the sealed copy holds more bytes than the tar.
+
+  Every key is covered, yet the ``.tar.zst`` byte sum is above the tar's:
+  two stored names share one member key. Reported per day with both sums and
+  the colliding names, for a fix case by case.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: One finding.
+
+  Examples:
+    >>> check_seal_refused(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SEAL-REFUSED"
+  refused = SIG["SEAL-ZST-EXCEEDS-TAR"]
+  rows = {
+    refused.pattern.search(r.message)["day"]: r
+    for r in ctx.with_sig(refused.id)
+  }
+  if not rows:
+    return [finding(cid, "info", "no seal refused for its byte sum")]
+  collisions = [r.message[:300] for r in ctx.with_sig("TAR-KEY-COLLISION")]
+  actual = {}
+  for day, r in sorted(rows.items())[:5]:
+    m = refused.pattern.search(r.message)
+    actual[day] = {
+      "zst_bytes": int(m["zst_bytes"]),
+      "tar_bytes": int(m["tar_bytes"]),
+      "collisions": [c for c in collisions if f"/{day}.tar" in c][:5],
+    }
+  return [
+    finding(
+      cid,
+      "warn",
+      f"{len(rows)} day(s) cannot seal, their .tar.zst holds more bytes than"
+      f" the .tar: {', '.join(sorted(rows)[:5])}",
+      actual=actual,
+      evidence=list(rows.values())[:5],
+    )
+  ]
+
+
+def check_append_smaller_copy(ctx: TierContext) -> list[Finding]:
+  """``SYNC-APPEND-SMALLER-COPY``: an archive already held a larger copy.
+
+  Raw files only grow, so an append should never add a smaller copy than the
+  archive holds; extraction takes the later copy, the smaller one.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: One finding.
+
+  Examples:
+    >>> check_append_smaller_copy(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-APPEND-SMALLER-COPY"
+  rows = ctx.with_sig("APPEND-SMALLER-COPY")
+  if not rows:
+    return [finding(cid, "info", "no append added a smaller copy")]
+  return [
+    finding(
+      cid,
+      "warn",
+      f"{len(rows)} append(s) added a smaller copy than the archive holds",
+      evidence=rows[-5:],
+    )
+  ]
+
+
+def check_held_files(ctx: TierContext) -> list[Finding]:
+  """``SYNC-HELD-FILES``: raw files that keep failing and hold their day.
+
+  Nothing releases such a day by itself; each file is listed with what its
+  diagnosis needs, including the last log line that names it with an error.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: One finding; ``skipped`` without the facts section.
+
+  Examples:
+    >>> check_held_files(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-HELD-FILES"
+  sec = section(ctx.facts, "stuck_days")
+  if sec is None:
+    return [finding(cid, "skipped", section_why(ctx.facts, "stuck_days"))]
+  held = sec.get("held_files") or []
+  if not held:
+    return [finding(cid, "info", "no raw file keeps failing")]
+  now = float((ctx.facts or {}).get("collected_at") or 0.0)
+  shown = []
+  for row in sorted(held, key=lambda r: r["first_recorded_at"] or now)[:20]:
+    last = next(
+      (
+        r.message[:500]
+        for r in reversed(ctx.records)
+        if row["path"] in r.message and re.search(r"err|fail", r.message, re.I)
+      ),
+      None,
+    )
+    since = row["first_recorded_at"]
+    shown.append(
+      {
+        **row,
+        "held_h": None if since is None else round((now - since) / 3600.0, 1),
+        "last_error_line": last,
+      }
+    )
+  days = sorted({r["day"] for r in held if r["day"]})
+  total = len(held) + int(sec.get("held_files_truncated") or 0)
+  return [
+    finding(
+      cid,
+      "warn",
+      f"{total} raw file(s) keep failing for a retryable reason and hold"
+      f" {len(days)} day(s): {', '.join(days[:10])}",
+      expected="each file is fixed in code or made a proper dead letter",
+      actual=shown,
+    )
+  ]
+
+
 def stall_discover(ctx: TierContext) -> list[Finding]:
   """``SYNC-STALL-DISCOVER``: discover busy with no walk progress.
 
@@ -3046,6 +3231,10 @@ CHECKS: tuple[CheckSpec, ...] = (
       ("SYNC-CODON", TIERS, check_codon),
       (C.ERR, TIERS, check_component_errors),
       ("SYNC-SEAL-GUARD-MERGE", TIERS, check_seal_guard_merge),
+      ("SYNC-SEAL-FALSE-OK", TIERS, check_seal_false_ok),
+      ("SYNC-SEAL-REFUSED", TIERS, check_seal_refused),
+      ("SYNC-APPEND-SMALLER-COPY", TIERS, check_append_smaller_copy),
+      ("SYNC-HELD-FILES", TIERS, check_held_files),
       ("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
       ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
       ("SYNC-SPACE-PRESSURE", TIERS, check_space_pressure),

@@ -246,6 +246,25 @@ def test_parallelism_doc_covers_band_reservation():
   assert "job:v1" in text
 
 
+def _write_day_tar(path):
+  """Write a daily tar GNU tar can list."""
+  import io
+  import tarfile
+
+  with tarfile.open(path, "w") as tf:
+    info = tarfile.TarInfo("h/1")
+    info.size = 3
+    tf.addfile(info, io.BytesIO(b"raw"))
+
+
+def _write_day_zst(path):
+  """Write the sealed copy of the tar beside ``path``."""
+  import subprocess
+
+  tar = str(path).removesuffix(".zst")
+  subprocess.run(["zstd", "-q", "-f", "-o", str(path), tar], check=True)
+
+
 def test_day_close_job_tar_drops_when_sealed_and_no_raw(tmp_path, monkeypatch):
   """day_close must seal then tar-drop when zst exists and closed raw is gone."""
   from hpcperfstats.dbload.lib import (
@@ -258,8 +277,8 @@ def test_day_close_job_tar_drops_when_sealed_and_no_raw(tmp_path, monkeypatch):
   day = "2020-01-01"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
@@ -313,8 +332,8 @@ def test_day_close_skips_tar_drop_when_post_seal_verify_fails(
   day = "2020-01-02"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   deleted = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
@@ -372,8 +391,8 @@ def test_day_close_skips_tar_drop_when_post_seal_returns_false(
   day = "2020-01-03"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
@@ -430,8 +449,8 @@ def test_day_close_inventory_shrink_after_delete_and_tar_drop(
   day = "2020-01-04"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   raw = tmp_path / "closed.raw"
   raw.write_bytes(b"raw")
 
@@ -500,7 +519,7 @@ def test_day_close_reseals_after_raw_delete_when_zst_missing(
   day = "2020-01-05"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
+  _write_day_tar(tar)
   seal_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
@@ -511,7 +530,7 @@ def test_day_close_reseals_after_raw_delete_when_zst_missing(
     # Mirror only_when_no_remaining_raw: skip compress while closed raw remains.
     if k.get("only_when_no_remaining_raw") and k.get("remaining_raw_by_gz"):
       return
-    zst.write_bytes(b"zst")
+    _write_day_zst(zst)
 
   monkeypatch.setattr(
     "hpcperfstats.dbload.lib.sync_timedb_archive_helpers.seal_dirty_daily_archives",
@@ -580,7 +599,7 @@ def test_reseal_after_delete_checks_unarchived_raw(tmp_path, monkeypatch):
   day = "2020-01-05"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
+  _write_day_tar(tar)
   seal_calls = []
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
@@ -650,8 +669,8 @@ def test_day_close_phase_done_dual_reclaims_open_tar(tmp_path, monkeypatch):
   day = "2020-01-06"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
 
   class _Store:
     def queued_count(self, kind):
@@ -724,8 +743,8 @@ def test_day_close_phase_done_dual_tar_drops_despite_stale_has_closed(
   day = "2020-01-07"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   has_closed_calls = []
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
@@ -893,8 +912,8 @@ def test_day_close_job_returns_complete_after_tar_drop(tmp_path, monkeypatch):
   daily.mkdir()
   tar = daily / "2020-01-01.tar"
   zst = daily / "2020-01-01.tar.zst"
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   ident = str(tar)
 
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
@@ -1087,6 +1106,7 @@ def test_idle_reconstruct_empty_forced_rescan_reports_zero_work(monkeypatch):
   monkeypatch.setattr(
     qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
   )
+  monkeypatch.setattr(qo, "_correct_day_remainders", lambda *a: None)
   monkeypatch.setattr(
     jq,
     "enqueue_list_job",
@@ -1144,6 +1164,7 @@ def test_idle_reconstruct_off_main_does_not_run_boot_inline(monkeypatch):
   monkeypatch.setattr(
     qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
   )
+  monkeypatch.setattr(qo, "_correct_day_remainders", lambda *a: None)
   monkeypatch.setattr(
     jq,
     "enqueue_list_job",
@@ -1260,6 +1281,7 @@ def test_idle_reconstruct_submits_after_interval(monkeypatch):
   monkeypatch.setattr(
     qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
   )
+  monkeypatch.setattr(qo, "_correct_day_remainders", lambda *a: None)
   monkeypatch.setattr(jq, "enqueue_list_job", lambda *a, **k: True)
   monkeypatch.setattr(
     qo,
@@ -2953,7 +2975,7 @@ def test_day_close_idle_append_verifying_does_not_forever_yield(
   daily.mkdir()
   day = "2020-01-01"
   tar = daily / (f"{day}.tar")
-  tar.write_bytes(b"tar")
+  _write_day_tar(tar)
   reconcile_calls = []
   seal_calls = []
   kicks = []
@@ -3052,8 +3074,8 @@ def test_day_close_skip_merge_seal_skips_remaining_raw_find(
   day = "2026-07-28"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   seal_kw = []
   logs = []
 
@@ -3147,8 +3169,8 @@ def test_day_close_skip_merge_post_seal_skips_has_closed_raw_find(
   day = "2026-07-29"
   tar = daily / (f"{day}.tar")
   zst = daily / (f"{day}.tar.zst")
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   logs = []
   deletes = []
   post_seal_seen = {"ok": False}
@@ -3361,7 +3383,7 @@ def test_day_close_stale_ingest_tar_hot_does_not_forever_yield(
   daily.mkdir()
   day = "2020-01-01"
   tar = daily / (f"{day}.tar")
-  tar.write_bytes(b"tar")
+  _write_day_tar(tar)
   reconcile_calls = []
   kicks = []
   deletes = []
@@ -3435,7 +3457,7 @@ def test_day_close_kick_set_ingest_tar_hot_does_not_forever_yield(
   daily.mkdir()
   day = "2020-01-01"
   tar = daily / (f"{day}.tar")
-  tar.write_bytes(b"tar")
+  _write_day_tar(tar)
   reconcile_calls = []
   kicks = []
   deletes = []
@@ -7649,7 +7671,7 @@ def test_boot_readmits_stranded_env_terminal_append_dead_letter(
 
 
 def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
-  """E6: reverify_cycles exhausted carries the tag; outcome unchanged."""
+  """E6: reverify_cycles exhausted carries the tag."""
   from hpcperfstats.dbload.lib import sync_timedb_job_reconstruct as jr
 
   daily = tmp_path / "daily"
@@ -7661,7 +7683,7 @@ def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 
   class _Day:
-    def reverify_exhausted(self):
+    def settle_spent_reverify_budget(self):
       return True
 
   class _Coord:
@@ -7685,7 +7707,7 @@ def test_action_required_tag_reverify_exhausted(tmp_path, monkeypatch):
     job_store=SyncTimedbJobStore(str(tmp_path)),
     log_fn=lambda msg, **k: logs.append(str(msg)),
   )
-  assert outcome == "verify_failed"
+  assert outcome == "reverify_exhausted"
   tagged = [ln for ln in logs if "reverify_cycles exhausted" in ln]
   assert len(tagged) == 1
   assert tagged[0].startswith(
@@ -8211,7 +8233,7 @@ def test_dc_stage_set_by_migrate_and_complete_check_paths(
   daily = tmp_path / "daily"
   daily.mkdir()
   (daily / "2020-01-01.tar.gz").write_bytes(b"x")
-  monkeypatch.setattr(qo.cfg, "get_archive_seal_parallel_workers", lambda: 1)
+  monkeypatch.setattr(qo._BOOT_FULL_DISCOVER_PENDING, "is_set", lambda: True)
   monkeypatch.setattr(
     qo.cfg, "get_archive_keep_uncompressed_tar", lambda: False
   )
@@ -8227,6 +8249,7 @@ def test_dc_stage_set_by_migrate_and_complete_check_paths(
   )
   assert out == "yielded"
   seen.append(live.dc_stage_token())
+  monkeypatch.setattr(qo._BOOT_FULL_DISCOVER_PENDING, "is_set", lambda: False)
   live.stage_clear()
   monkeypatch.setattr(
     qo, "_day_close_live_ingest_or_populate", lambda *a, **k: False
@@ -8790,8 +8813,8 @@ def test_raw_gate_check_error_in_raw_delete_requeues_without_attempt_bump(
   day = "2020-01-07"
   tar = daily / f"{day}.tar"
   zst = daily / f"{day}.tar.zst"
-  tar.write_bytes(b"tar")
-  zst.write_bytes(b"zst")
+  _write_day_tar(tar)
+  _write_day_zst(zst)
   monkeypatch.setattr(jr, "day_close_is_complete", lambda *a, **k: False)
   monkeypatch.setattr(jr, "day_seal_wait_reason", lambda *a, **k: "")
 

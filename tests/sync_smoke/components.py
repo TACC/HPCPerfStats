@@ -145,6 +145,7 @@ SYNC_TIMEDB_THREAD_ROLES: tuple[str, ...] = (
   "day-raw-removal-verify",
   "sealed-map-rebuild",
   "integrity-sweep",
+  "space-release",
   "discover-bg",
   "gz-gate-stream-watch",
   "job-store-persist",
@@ -347,6 +348,12 @@ REGISTRY: tuple[Component, ...] = (
     ("SYNC-INTEGRITY",),
     ("SYNC-INTEGRITY",),
     ("SYNC-INTEGRITY", ERR),
+  ),
+  _role(
+    "space-release",
+    ("SYNC-SPACE-PRESSURE",),
+    ("SYNC-SPACE-PRESSURE",),
+    (ERR,),
   ),
   _role(
     "discover-bg",

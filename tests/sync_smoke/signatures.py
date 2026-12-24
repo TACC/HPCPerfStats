@@ -223,6 +223,82 @@ SIGNATURES: tuple[Signature, ...] = (
     " id=/d/2026-11-01.tar outcome=seal_guard_after_merge",
   ),
   line(
+    "DEAD-LETTER-TERMINAL-RETRY",
+    "dead_letter",
+    "queue_orchestrator dead_letter terminal_retry kind=",
+    _DEAD_END,
+    tiers=_T12,
+    example="ERROR: queue_orchestrator dead_letter terminal_retry"
+    " kind=day_close identity=/d/2026-11-01.tar reason=error changed=build",
+  ),
+  line(
+    "DEAD-LETTER-TERMINAL-HELD",
+    "dead_letter",
+    "queue_orchestrator dead_letter terminal_held kind=",
+    _DEAD_END,
+    tiers=_T12,
+    example="ERROR: queue_orchestrator dead_letter terminal_held"
+    " kind=day_close identity=/d/2026-11-01.tar reason=error (retried once"
+    " its tar, its zst or the build changes)",
+  ),
+  line(
+    "MERGE-FAILED",
+    "error",
+    "queue_orchestrator day_close merge_failed day=",
+    _DAY_CLOSE,
+    regex=rf"queue_orchestrator day_close merge_failed day={_DAY}",
+    example="ERROR: queue_orchestrator day_close merge_failed day=2026-11-01"
+    " zst=/d/2026-11-01.tar.zst (a member the open tar lacks could not be"
+    " copied from it)",
+  ),
+  line(
+    "SEAL-ZST-EXCEEDS-TAR",
+    "other",
+    "Seal refused: existing zst byte sum exceeds tar",
+    _DAY_CLOSE,
+    regex=(
+      r"Seal refused: existing zst byte sum exceeds tar"
+      r" \(zst=(?P<zst_bytes>\d+) tar=(?P<tar_bytes>\d+)\): \S*/"
+      rf"{_DAY}\.tar\.zst"
+    ),
+    example="Seal refused: existing zst byte sum exceeds tar (zst=20 tar=10):"
+    " /d/2026-11-01.tar.zst",
+  ),
+  line(
+    "TAR-KEY-COLLISION",
+    "other",
+    "tar member key collision tar=",
+    _DAY_CLOSE,
+    regex=rf"tar member key collision tar=\S*/{_DAY}\.tar",
+    example="WARN: tar member key collision tar=/d/2026-11-01.tar key=h/1"
+    " names=['a/h/1', 'b/h/1']",
+  ),
+  line(
+    "APPEND-SMALLER-COPY",
+    "other",
+    "archive append adds a smaller copy archive=",
+    _DAY_CLOSE,
+    example="WARNING archive append adds a smaller copy archive=/d/x.tar"
+    " member=h/1 raw_size=5 archived_size=9",
+  ),
+  line(
+    "SPACE-RELEASE",
+    "other",
+    "queue_orchestrator space_release days=",
+    _DAY_CLOSE,
+    example="queue_orchestrator space_release days=3 raw_deleted=900"
+    " tars_dropped=2 free=1.2T",
+  ),
+  line(
+    "DAY-REMAINDER-CORRECTED",
+    "other",
+    "queue_orchestrator day_remainder corrected day=",
+    _SUMMARY,
+    tiers=_T12,
+    example="WARN: queue_orchestrator day_remainder corrected day=2026-11-01"
+    " kind=append was=3 now=0",
+  ),
+  line(
     "REVERIFY-EXHAUSTED",
     "error",
     "queue_orchestrator day_close reverify_cycles exhausted",
@@ -820,4 +896,6 @@ REMOVED_LINES: tuple[str, ...] = (
   "queue_orchestrator day_close claim day=",
   "Reading Chunk Data",
   "populate deferred while append inflight",
+  "migrate_legacy_gz wait reason=",
+  "Rebuilt daily tar union",
 )

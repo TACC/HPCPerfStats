@@ -73,6 +73,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hpcperfstats.dbload.lib.print_utils import log_print
+from hpcperfstats.dbload.lib.sync_timedb_negative_states import is_space_error
 
 BLOCK = 512
 ALIGN = 4096
@@ -452,10 +453,11 @@ def clone_capable(tar_path: str, sample_path: str | None = None) -> bool:
 
   Probes once per ``(raw device, tar directory device)`` pair by cloning one
   block between two unnamed ``O_TMPFILE`` files in the tar directory (no
-  residue on any exit) and caches a definitive answer for the process. A
-  probe that hit a transient error (full disk, out of fds) returns False for
-  this call only and probes again next call. A raw file on a different
-  device than the tar can never clone.
+  residue on any exit) and caches a definitive answer for the process. An
+  unknown answer is not cached, so the next call probes again: a full disk
+  keeps the clone route (a clone append that then runs out of space rolls
+  back and parks), any other transient error returns False for this call. A
+  raw file on a different device than the tar can never clone.
 
   Args:
     tar_path (str): Daily tar (need not exist; its directory must).
@@ -463,7 +465,8 @@ def clone_capable(tar_path: str, sample_path: str | None = None) -> bool:
       same-device check.
 
   Returns:
-    bool: True when cloning works; False when it does not or is unknown.
+    bool: True when cloning works or the disk was too full to tell; False
+      when it does not work or another error left it unknown.
 
   Examples:
     >>> clone_capable("/nonexistent/dir/2026-01-01.tar")
@@ -479,32 +482,35 @@ def clone_capable(tar_path: str, sample_path: str | None = None) -> bool:
   if src_dev != dir_dev:
     return False
   if key not in _CLONE_CAPABLE:
-    probed = _probe_clone(tar_dir)
-    if probed is None:
-      return False
-    _CLONE_CAPABLE[key] = probed
+    try:
+      _CLONE_CAPABLE[key] = _probe_clone(tar_dir)
+    except OSError as exc:
+      return is_space_error(exc)
   return _CLONE_CAPABLE[key]
 
 
-def _probe_clone(directory: str) -> bool | None:
+def _probe_clone(directory: str) -> bool:
   """
   Return whether ``FICLONERANGE`` works between files in ``directory``.
 
   Only an errno in ``CLONE_FALLBACK_ERRNOS`` (the same answers that switch an
   append to the copy fallback) or a platform without ``O_TMPFILE`` is a
   definitive False. Any other ``OSError`` (ENOSPC, EMFILE, ENFILE, EINTR,
-  EAGAIN, ENOMEM, EPERM, ...) leaves the answer unknown: it returns None and
-  logs at most once per ``_PROBE_UNKNOWN_LOG_INTERVAL_S`` per directory.
+  EAGAIN, ENOMEM, EPERM, ...) leaves the answer unknown: it is logged at
+  most once per ``_PROBE_UNKNOWN_LOG_INTERVAL_S`` per directory and raised.
 
   Args:
     directory (str): Directory on the filesystem to probe.
 
   Returns:
-    bool | None: True or False when known; None when an error left the
-      answer unknown (the caller must not cache it).
+    bool: Whether the filesystem can clone.
+
+  Raises:
+    Exception: The ``OSError`` of a probe that got no answer (nothing to
+      cache).
 
   Examples:
-    >>> _probe_clone("/tmp") in (True, False, None)
+    >>> _probe_clone("/tmp") in (True, False)
     True
   """
   fds: list[int] = []
@@ -531,7 +537,7 @@ def _probe_clone(directory: str) -> bool | None:
       interval_s=_PROBE_UNKNOWN_LOG_INTERVAL_S,
       log_fn=log_print,
     )
-    return None
+    raise
   finally:
     for fd in fds:
       os.close(fd)

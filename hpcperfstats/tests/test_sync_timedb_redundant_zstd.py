@@ -85,7 +85,9 @@ def test_seal_without_a_tar_never_decompresses(monkeypatch, tmp_path):
   zst.write_bytes(b"z")
   calls = _patch_seal(monkeypatch, {"h/1": 1}, {})
   tar = str(tmp_path / "2026-08-02.tar")
-  assert ah.atomic_seal_tar_to_zst(tar, str(zst), 4, 9, False) is None
+  assert (
+    ah.atomic_seal_tar_to_zst(tar, str(zst), 4, 9, False) == ah.SEAL_TAR_MISSING
+  )
   assert ah._seal_skip_existing_zst_equivalent(tar, str(zst), 4, None) == (
     True,
     None,

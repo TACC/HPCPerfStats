@@ -33,6 +33,8 @@ Attributes:
     for :func:`live_dead_letter_day_counts`.
   _DEAD_LETTER_WRITE_LOCK: Serializes dead-letter sidecar writers.
   _DEAD_LETTER_CAP_WARN: Last ``over cap`` WARN time (one per 300 s).
+  TERMINAL_DAY_RETRY_S: Least age of a terminal day_close entry before the
+    day may run again (``due_terminal_day_closes``).
   QUEUE_MAX_MEMBERS_FLOOR: Minimum accepted queue capacity bound.
   SCORE_STRIDE: Day/tie-break stride inside a band score range.
   SyncTimedbJobStore: Thread-safe in-process store.
@@ -2546,6 +2548,7 @@ _DEAD_LETTER_LOCK = threading.Lock()
 # append and day_close coordinator threads (no lost updates).
 _DEAD_LETTER_WRITE_LOCK = threading.RLock()
 _DEAD_LETTER_CAP_WARN: dict[str, float] = {"at": 0.0}
+TERMINAL_DAY_RETRY_S = 7 * 86400.0
 
 
 def _dead_letter_schedule(entry: dict[str, Any]) -> list[float]:
@@ -2716,7 +2719,7 @@ def upsert_queue_dead_letter(
   One entry per kind+identity (DE-1): each give-up bumps ``cycle`` and sets
   ``readmit_at = now + backoff[cycle-1]``; past the last cooldown the entry is
   ``terminal`` and the caller resolves it (quarantine the raw file, or an ERROR
-  for a day). A park keeps the prior ``cycle`` and is never terminal: a
+  for a day, which ``due_terminal_day_closes`` offers again). A park keeps the prior ``cycle`` and is never terminal: a
   ``space`` park (work the space gate refused under pressure) stays blocked
   until pressure ends, an owner park (``owner_day``, an ingest that deferred to
   the day's append, restore or populate owner) while that owner is live and
@@ -2829,6 +2832,8 @@ def _upsert_queue_dead_letter_locked(
   }
   schedule = _dead_letter_schedule(entry)
   entry["terminal"] = not park and entry["cycle"] > len(schedule)
+  if entry["terminal"] and kind == JOB_KIND_DAY_CLOSE:
+    entry["evidence"] = _terminal_day_evidence(identity)
   entry["readmit_at"] = (
     None
     if entry["terminal"]
@@ -2896,7 +2901,8 @@ def _dead_letter_park_held(entry: dict[str, Any]) -> bool:
   """
   Return True while a parked dead letter must stay out of the queue.
 
-  A ``space`` park is held while space pressure lasts; an owner park while
+  A ``space`` park is held while space pressure lasts, an append only until
+  it fits as a clone (``sp.clone_append_fits``); an owner park while
   its day has a live archive owner whose generation is still the one the
   park recorded (the owner has not finished or advanced since).
 
@@ -2913,7 +2919,10 @@ def _dead_letter_park_held(entry: dict[str, Any]) -> bool:
   if entry.get("space"):
     from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
 
-    return sp.under_pressure()
+    return sp.under_pressure() and not (
+      entry.get("kind") == JOB_KIND_APPEND
+      and sp.clone_append_fits(str(entry.get("identity") or ""))
+    )
   owner_day = str(entry.get("owner_day") or "")
   if not owner_day:
     return False
@@ -2971,7 +2980,9 @@ def due_dead_letter_readmissions(
   """
   Return non-terminal entries whose cooldown elapsed and were not re-admitted.
 
-  Parks are held back while ``_dead_letter_park_held`` says so.
+  Parks are held back while ``_dead_letter_park_held`` says so. Released
+  space parks go first, oldest calendar day first, so the oldest day gets
+  the freed space and can finish and seal.
 
   Args:
     archive_data_dir (str): Archive data directory root.
@@ -2979,12 +2990,17 @@ def due_dead_letter_readmissions(
     limit (int): Batch cap (A17 rate limit).
 
   Returns:
-    list[dict[str, Any]]: Oldest-due first, at most ``limit``.
+    list[dict[str, Any]]: Space parks by day, then the rest oldest-due
+      first; at most ``limit``.
 
   Examples:
     >>> due_dead_letter_readmissions("/nope")
     []
   """
+  from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
+    remainder_day_for_identity,
+  )
+
   if not archive_data_dir:
     return []
   ts = time.time() if now is None else float(now)
@@ -2997,7 +3013,15 @@ def due_dead_letter_readmissions(
     and float(e.get("readmitted_at") or -1.0)
     < float(e.get("readmit_at") or 0.0)
   ]
-  due.sort(key=lambda e: float(e.get("readmit_at") or 0.0))
+  due.sort(
+    key=lambda e: (
+      not e.get("space"),
+      (remainder_day_for_identity(str(e.get("identity") or "")) or "")
+      if e.get("space")
+      else "",
+      float(e.get("readmit_at") or 0.0),
+    )
+  )
   return due[: max(0, int(limit))]
 
 
@@ -3063,6 +3087,96 @@ def terminal_dead_letters(archive_data_dir: str) -> list[dict[str, Any]]:
     for e in _dead_letter_index(archive_data_dir).values()
     if e.get("terminal")
   ]
+
+
+def _running_build() -> str:
+  """
+  Return the commit this image was built from (``unknown`` when unrecorded).
+
+  Returns:
+    str: Commit id of the running code.
+
+  Examples:
+    >>> isinstance(_running_build(), str)
+    True
+  """
+  from hpcperfstats.site import build_identity
+
+  return str(
+    build_identity.read_build_identity(build_identity.BUILD_IDENTITY_PATH)[
+      "commit"
+    ]
+    or "unknown"
+  )
+
+
+def _terminal_day_evidence(tar_path: str) -> dict[str, Any]:
+  """
+  Return what a terminal day's next outcome depends on.
+
+  Args:
+    tar_path (str): day_close identity (``<day>.tar``).
+
+  Returns:
+    dict[str, Any]: ``tar`` and ``zst`` file identities (None when absent)
+    and the running ``build``.
+
+  Examples:
+    >>> sorted(_terminal_day_evidence("/nonexistent/2026-01-01.tar"))
+    ['build', 'tar', 'zst']
+  """
+  from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
+    archive_identity,
+  )
+
+  return {
+    "tar": archive_identity(tar_path),
+    "zst": archive_identity(f"{tar_path}.zst"),
+    "build": _running_build(),
+  }
+
+
+def due_terminal_day_closes(
+  archive_data_dir: str, *, now: float | None = None
+) -> list[tuple[dict[str, Any], str]]:
+  """
+  Return the terminal day_close entries at least one retry interval old.
+
+  A day cannot be quarantined, so its terminal entry is not the end: after
+  ``TERMINAL_DAY_RETRY_S`` it may run again once a retry can end differently,
+  that is when its ``.tar`` or ``.tar.zst`` changed or other code runs. An
+  entry with no recorded evidence counts as changed.
+
+  Args:
+    archive_data_dir (str): Archive data directory root.
+    now (float | None): Clock override (tests).
+
+  Returns:
+    list[tuple[dict[str, Any], str]]: ``(entry, changed)``; ``changed`` joins
+    the changed parts (``tar``, ``zst``, ``build``, or ``unrecorded``) with
+    ``+`` and is empty when nothing changed.
+
+  Examples:
+    >>> due_terminal_day_closes("/nope")
+    []
+  """
+  ts = time.time() if now is None else float(now)
+  out = []
+  for entry in terminal_dead_letters(archive_data_dir):
+    recorded = float(entry.get("recorded_at") or 0.0)
+    if (
+      entry.get("kind") != JOB_KIND_DAY_CLOSE
+      or ts - recorded < TERMINAL_DAY_RETRY_S
+    ):
+      continue
+    before = entry.get("evidence")
+    if isinstance(before, dict):
+      live = _terminal_day_evidence(str(entry.get("identity") or ""))
+      changed = "+".join(k for k in live if live[k] != before.get(k))
+    else:
+      changed = "unrecorded"
+    out.append((entry, changed))
+  return out
 
 
 def space_parked_census_token(archive_data_dir: str) -> str:

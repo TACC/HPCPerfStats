@@ -17,6 +17,14 @@ Attributes:
   SEAL_SPACE_DENIED: ``atomic_seal_tar_to_zst`` result when
     ``archive_space_admit`` refused the seal (``env:ENOSPC``): nothing was
     written, and day_close yields the day instead of verifying a seal.
+  _SMALLER_COPY_LOG_STATE: Rate-limit state of the smaller-copy append line.
+  SEAL_TAR_MISSING: ``atomic_seal_tar_to_zst`` result without a tar.
+  SEAL_TAR_UNREADABLE: The tar failed its readability check; day_close repairs
+    it.
+  SEAL_TRANSIENT_ZST: The existing zst could not be judged, or changed during
+    the seal; the next claim tries again.
+  SEAL_ZST_EXCEEDS_TAR: The existing zst's member bytes are above the tar's
+    although every key is covered; never overwritten.
   GZ_PROOF_MULTISET: Gz unlink gate proof for a convert: the placed zst is
     byte-identical to the gz (ordered listing, duplicates included).
   GZ_PROOF_CHOSEN: Gz unlink gate proof for a drop or merge: the placed zst
@@ -93,6 +101,10 @@ Attributes:
   _LOGGED_ARCHIVE_DAY_INGEST_SKIP_MAX: Attribute.
   RECONCILE_STALL_WARN_S: Attribute.
   RECONCILE_STALL_YIELD_S: Attribute.
+  _TAR_NUMBERED_BACKUP_RE: Suffix GNU ``tar --backup=numbered`` gives an
+    earlier copy of a repeated member name.
+  UNION_APPEND_BATCH_MEMBERS: Members the union merge appends per hold of
+    the daily tar's write lock.
   RECONCILE_STAGE_PROGRESS_LOG_INTERVAL_S: Attribute.
   _reconcile_stage_progress_log_state: Attribute.
   EMPTY_TAR_MAX_BYTES: Largest daily tar that can hold no member (only
@@ -173,6 +185,7 @@ from hpcperfstats.dbload.lib.sync_timedb_session_executor import (
 )
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   _fsync_dir,
+  journal_path,
   recover_interrupted_append,
 )
 from hpcperfstats.dbload.lib.zstd_cli import (
@@ -1942,6 +1955,11 @@ STREAM_ARCHIVE_TASK = "stream_archive"
 
 SEAL_NEEDS_MERGE = "needs_merge"
 SEAL_SPACE_DENIED = "space_denied"
+_SMALLER_COPY_LOG_STATE: dict[str, list[float]] = {}
+SEAL_TAR_MISSING = "tar_missing"
+SEAL_TAR_UNREADABLE = "tar_unreadable"
+SEAL_TRANSIENT_ZST = "transient_zst_read"
+SEAL_ZST_EXCEEDS_TAR = "zst_exceeds_tar"
 GZ_PROOF_MULTISET = "multiset"
 GZ_PROOF_CHOSEN = "chosen_set"
 _GZ_STREAM_CHUNK = 8 << 20
@@ -4159,18 +4177,16 @@ def validate_sealed_daily_archive_for_raw_removal(
       f"Sealed archive missing; creating from valid uncompressed tar: {tar_path}",
     )
     try:
-      if (
-        atomic_seal_tar_to_zst(
-          tar_path,
-          zst_path,
-          num_threads=get_archive_zstd_thread_count(),
-          compress_level=cfg.get_archive_zstd_level(),
-          keep_uncompressed_tar=cfg.get_archive_keep_uncompressed_tar(),
-          log_fn=log_fn,
-        )
-        == SEAL_SPACE_DENIED
-      ):
-        _log_skip(f"Skipping removal: auto-seal deferred env:ENOSPC {tar_path}")
+      sealed = atomic_seal_tar_to_zst(
+        tar_path,
+        zst_path,
+        num_threads=get_archive_zstd_thread_count(),
+        compress_level=cfg.get_archive_zstd_level(),
+        keep_uncompressed_tar=cfg.get_archive_keep_uncompressed_tar(),
+        log_fn=log_fn,
+      )
+      if isinstance(sealed, str):
+        _log_skip(f"Skipping removal: auto-seal refused ({sealed}) {tar_path}")
         return False, None
       sealed_path = zst_path
       sealed_readable, members_sealed = (
@@ -4379,6 +4395,10 @@ def replace_corrupt_tar_from_compressed_backup(
   Returns:
     Any: Value produced by this call (type depends on inputs).
 
+  Raises:
+    Exception: The filesystem filled up during the restore (ENOSPC); the
+      corrupt tar stays.
+
   Examples:
     With no sealed backup the tar is left as-is and the call returns True:
 
@@ -4455,7 +4475,9 @@ def replace_corrupt_tar_from_compressed_backup(
         return True
     except TimeoutError:
       return False
-    except OSError:
+    except OSError as exc:
+      if is_space_error(exc):
+        raise
       return False
 
 
@@ -6398,6 +6420,7 @@ def remove_verified_uncompressed_daily_tars(
     validation_cache = {"hits": 0, "misses": 0}
   validation_targets = []
   tar_by_gz = {}
+  identity_by_tar = {}
   for tar_path in sorted(iter_daily_tar_paths(daily_archive_dir)):
     if not daily_tar_path_in_maintenance_scope(
       tar_path,
@@ -6413,8 +6436,18 @@ def remove_verified_uncompressed_daily_tars(
       if os.path.isfile(zst_path)
       else (_gz_path if os.path.isfile(_gz_path) else zst_path)
     )
+    if os.path.exists(journal_path(tar_path)):
+      # Undo a killed append first, or its rollback under the drop's lock
+      # would change the tar that was validated.
+      try:
+        with file_write_lock(tar_path):
+          recover_interrupted_append(tar_path, log_fn=log_fn)
+      except (OSError, TimeoutError) as exc:
+        _log(f"Could not recover the append journal of {tar_path}: {exc}")
+        continue
     validation_targets.append(sealed_path)
     tar_by_gz[sealed_path] = tar_path
+    identity_by_tar[tar_path] = archive_identity(tar_path)
 
   workers = (
     _get_archive_validation_worker_count(len(validation_targets))
@@ -6451,6 +6484,13 @@ def remove_verified_uncompressed_daily_tars(
     try:
       with file_write_lock(tar_path):
         recover_interrupted_append(tar_path, log_fn=log_fn)
+        # DL-4: a member appended since the validation is in no zst.
+        if archive_identity(tar_path) != identity_by_tar[tar_path]:
+          _log(
+            "Skipping removal of verified uncompressed tar (changed since "
+            f"its validation): {tar_path}"
+          )
+          continue
         if os.path.isfile(tar_path):
           os.remove(tar_path)
       _log(f"Maintenance removed verified uncompressed tar: {tar_path}")
@@ -6478,9 +6518,9 @@ class ReconcileResult:
     reason (str): Diagnostic reason string.
     sealed (bool): Whether a seal step ran or was already valid.
     tar_removed (bool): Whether the open tar was removed when gated.
-    expected_members (dict[str, tuple[int, str]] | None): Chosen set of a
-      union merge (key -> size, sha256) for the seal's pass 2, set only on
-      the deferred-seal return; None otherwise.
+    expected_members (dict[str, int] | None): Member key -> size of the
+      union a merge produced, for the seal's pass 2, set only on the
+      deferred-seal return; None otherwise.
   """
 
   success: bool
@@ -6488,7 +6528,7 @@ class ReconcileResult:
   reason: str
   sealed: bool = False
   tar_removed: bool = False
-  expected_members: dict[str, tuple[int, str]] | None = None
+  expected_members: dict[str, int] | None = None
 
 
 def _gnu_tvf_file_member_map_despite_fail(tar_path: str) -> dict[str, int]:
@@ -8262,8 +8302,9 @@ def _extract_member_copies(
   ``zstd -d -c`` stream) and extracts every stored spelling of every key
   in ``wanted`` into ``<work>/tree``, where ``<work>`` is a new
   ``hps_union_extract_*`` directory under ``work_root`` (swept as
-  scratch). Per key, the first file whose key and size match is kept;
-  other spellings, other sizes and ``._`` AppleDouble files are removed.
+  scratch). Per key, the first file whose key and size match is kept, also
+  when a later copy of another size follows it under the same name; other
+  spellings, other sizes and ``._`` AppleDouble files are removed.
   The caller removes ``<work>``; on an exception it is removed here.
 
   Args:
@@ -8328,7 +8369,8 @@ def _extract_member_copies(
       for root, _dirs, files in os.walk(tree):
         for name in files:
           path = os.path.join(root, name)
-          key = get_tar_member_name(os.path.relpath(path, tree))
+          stored = _TAR_NUMBERED_BACKUP_RE.sub("", path)
+          key = get_tar_member_name(os.path.relpath(stored, tree))
           if (
             name.startswith("._")
             or key in found
@@ -8337,6 +8379,11 @@ def _extract_member_copies(
             os.remove(path)
           else:
             found[key] = path
+      for key, path in found.items():
+        stored = _TAR_NUMBERED_BACKUP_RE.sub("", path)
+        if stored != path:
+          os.replace(path, stored)
+          found[key] = stored
   except Exception:
     shutil.rmtree(work, ignore_errors=True)
     raise
@@ -8382,7 +8429,9 @@ def _gnu_tar_extract_members(
   ``--no-anchored`` matches each key of ``list_path`` (``-T``, one per
   line, ``--verbatim-files-from``) at any ``/`` boundary, so every stored
   prefix spelling of ``<node>/<epoch>`` is extracted (``a/xb/c`` does not
-  match ``b/c``); ``--no-wildcards`` keeps the keys literal. The archive
+  match ``b/c``); ``--no-wildcards`` keeps the keys literal. A name stored
+  more than once keeps every copy: ``--backup=numbered`` renames the earlier
+  ones ``<name>.~N~`` instead of overwriting them. The archive
   is opened here and fed to ``tar`` (or to ``zstd -d -c`` for a sealed
   archive) on stdin, so the shared file offset is the byte progress that
   ``run_subprocess_with_progress`` measures: a long pass is idle-killed
@@ -8461,6 +8510,7 @@ def _gnu_tar_extract_members(
           "-",
           "-C",
           extract_dir,
+          "--backup=numbered",
           "--no-anchored",
           "--no-wildcards",
           "--verbatim-files-from",
@@ -8499,155 +8549,12 @@ def _gnu_tar_extract_members(
   )
 
 
-def _gnu_tar_append_extracted_member(
-  dest_tar_path: str,
-  extract_dir: str,
-  member_rel: str,
-) -> bool:
-  """
-  Write one extracted member onto ``dest_tar_path`` with GNU/BSD tar.
-
-  Uses ``tar -c`` when the merge tmp does not exist yet, then ``tar -r``.
-  Dest writer is the tar CLI, not ``tarfile.open(..., "w")``.
-
-  Args:
-    dest_tar_path (str): Merge tmp tar being built.
-    extract_dir (str): Directory passed to tar ``-C``.
-    member_rel (str): Path relative to ``extract_dir``.
-
-  Returns:
-    bool: True when tar append exited 0.
-
-  Examples:
-    The subprocess progress line is rate limited, so the example
-    captures stdout.
-
-    >>> import io
-    >>> d = tempfile.mkdtemp()
-    >>> os.makedirs(os.path.join(d, "x", "c401"))
-    >>> for name in ("1700000000", "1700000600"):
-    ...   with open(os.path.join(d, "x", "c401", name), "w") as f:
-    ...     _ = f.write(name)
-    >>> dest = os.path.join(d, "merge.tar")
-    >>> with contextlib.redirect_stdout(io.StringIO()):
-    ...   created = _gnu_tar_append_extracted_member(
-    ...     dest, os.path.join(d, "x"), "c401/1700000000"
-    ...   )
-    ...   appended = _gnu_tar_append_extracted_member(
-    ...     dest, os.path.join(d, "x"), "c401/1700000600"
-    ...   )
-    ...   missing = _gnu_tar_append_extracted_member(
-    ...     dest, os.path.join(d, "x"), "c401/nope"
-    ...   )
-    >>> created, appended, missing
-    (True, True, False)
-    >>> with tarfile.open(dest) as tf:
-    ...   tf.getnames()
-    ['c401/1700000000', 'c401/1700000600']
-    >>> shutil.rmtree(d)
-  """
-  tar_bin = str(_tar_list_executable())
-  from hpcperfstats.dbload.lib.sync_timedb_progress_io import (
-    ProgressIdleError,
-    run_subprocess_with_progress,
-  )
-
-  mode = "-c" if not os.path.isfile(dest_tar_path) else "-r"
-  cmd = [
-    tar_bin,
-    mode,
-    "--posix",
-    "--exclude=._*",
-    "-C",
-    extract_dir,
-    "-f",
-    dest_tar_path,
-    member_rel,
-  ]
-  try:
-    result = run_subprocess_with_progress(
-      cmd,
-      progress_path=dest_tar_path,
-      stage="tar_union_append",
-      metric="bytes",
-      stdout=subprocess.PIPE,
-      stderr=subprocess.PIPE,
-      text=True,
-      env=_gnu_tar_union_env(),
-    )
-  except ProgressIdleError, FileNotFoundError, OSError:
-    return False
-  return int(getattr(result, "returncode", 1) or 0) == 0
-
-
-def _copy_union_member_into_tar(
-  dest_tar_path: str,
-  member_name: str,
-  expected_size: int,
-  *,
-  copy: tuple[str, str] | None,
-  extract_dir: str,
-  fallback_zst_path: str = "",
-) -> bool:
-  """
-  Append one union member's extracted copy to the merge tar.
-
-  ``copy`` is the member's file from the one-pass extract of its archive
-  (``_extract_member_copies``); it is removed once appended, so the
-  extract shrinks while the merge tmp grows. When appending a tar copy
-  fails and the member had no chosen source, ``fallback_zst_path`` is
-  read for that one member, as the tar-then-zst order requires.
-
-  Args:
-    dest_tar_path (str): Merge tmp path (``tar -r`` destination).
-    member_name (str): Member key (``get_tar_member_name``) to copy.
-    expected_size (int): Expected byte size in the union map.
-    copy (tuple[str, str] | None): ``(tree, path)`` of the extracted
-      copy, or None when no archive held it.
-    extract_dir (str): Staging directory for the fallback extract.
-    fallback_zst_path (str): Sealed zst to read when the tar copy fails
-      to append; empty for no fallback.
-
-  Returns:
-    bool: True when the member was copied.
-
-  Examples:
-    >>> _copy_union_member_into_tar(
-    ...   "/tmp/out.tar", "a", 1, copy=None, extract_dir="/tmp"
-    ... )
-    False
-  """
-  if copy is not None:
-    tree, path = copy
-    ok = _gnu_tar_append_extracted_member(
-      dest_tar_path, tree, os.path.relpath(path, tree)
-    )
-    with contextlib.suppress(OSError):
-      os.remove(path)
-    if ok:
-      return True
-  if not fallback_zst_path:
-    return False
-  work, tree, found = _extract_member_copies(
-    fallback_zst_path,
-    {member_name: expected_size},
-    extract_dir,
-    from_zst=True,
-  )
-  try:
-    path = found.get(member_name, "")
-    # The stored name (relative to the extract tree) is written back.
-    return bool(path) and _gnu_tar_append_extracted_member(
-      dest_tar_path, tree, os.path.relpath(path, tree)
-    )
-  finally:
-    shutil.rmtree(work, ignore_errors=True)
-
-
 # Conservative reconcile stall confirm (not wall-clock from merge start).
 # Warn then yield only after continuous no-progress at safe checkpoints.
 RECONCILE_STALL_WARN_S = 120.0
 RECONCILE_STALL_YIELD_S = 1800.0
+UNION_APPEND_BATCH_MEMBERS = 500
+_TAR_NUMBERED_BACKUP_RE = re.compile(r"\.~\d+~$")
 RECONCILE_STAGE_PROGRESS_LOG_INTERVAL_S = 60.0
 _reconcile_stage_progress_log_state: dict[str, dict[str, float]] = {}
 
@@ -8755,54 +8662,30 @@ def seal_guard_missing_members(tar_path: str) -> list[str] | None:
   if members is None:
     return None
   tar_keys = members_by_key(get_mutable_tar_authority_member_map(tar_path))
-  return sorted(k for k, size in members.items() if tar_keys.get(k, -1) < size)
+  return members_short_of(tar_keys, members)
 
 
-def chosen_set_mismatch(path: str, expected: dict[str, tuple[int, str]]) -> str:
+def members_short_of(
+  have: dict[str, int], expected: dict[str, int]
+) -> list[str]:
   """
-  Return ``""`` when ``path`` holds exactly ``expected``, else a reason.
+  Return the expected member keys ``have`` lacks or holds smaller.
 
-  Streams the archive once (name, size, sha256 per member): its chosen copy
-  of every key must have the expected size and hash, and it must hold no
-  other key. Pass 1 (merge tmp) and pass 2 (placed zst) of the seal-guard
-  union merge.
+  The one coverage rule of the seal guard and the union merge: an archive
+  may replace another only when this is empty.
 
   Args:
-    path (str): Archive to check (``.tar`` tmp or ``.tar.zst``).
-    expected (dict[str, tuple[int, str]]): Key -> (size, sha256).
+    have (dict[str, int]): Member key -> largest size held.
+    expected (dict[str, int]): Member key -> size required.
 
   Returns:
-    str: Empty when proven, else the refusal reason.
+    list[str]: Sorted short keys; empty when every key is covered.
 
   Examples:
-    >>> import io
-    >>> d = tempfile.mkdtemp()
-    >>> tar = os.path.join(d, "2024-01-02.tar")
-    >>> with tarfile.open(tar, "w") as tf:
-    ...   info = tarfile.TarInfo("c401/1700000000")
-    ...   info.size = 6
-    ...   tf.addfile(info, io.BytesIO(b"hello!"))
-    >>> sha = hashlib.sha256(b"hello!").hexdigest()
-    >>> chosen_set_mismatch(tar, {"c401/1700000000": (6, sha)})
-    ''
-    >>> chosen_set_mismatch(tar, {"c401/1700000000": (7, sha)})
-    'member_differs:c401/1700000000'
-    >>> chosen_set_mismatch(tar, {})
-    'member_set_mismatch'
-    >>> chosen_set_mismatch(os.path.join(d, "missing.tar"), {})
-    'read_failed:ReadError'
-    >>> shutil.rmtree(d)
+    >>> members_short_of({"h/1": 5, "h/2": 1}, {"h/1": 4, "h/2": 2, "h/3": 1})
+    ['h/2', 'h/3']
   """
-  try:
-    have, _ = chosen_member_copies(("tar", stream_archive_member_digests(path)))
-  except (OSError, RuntimeError, tarfile.TarError) as exc:
-    return f"read_failed:{type(exc).__name__}"
-  if set(have) != set(expected):
-    return "member_set_mismatch"
-  for key, (size, sha) in expected.items():
-    if (have[key].size, have[key].sha256) != (size, sha):
-      return f"member_differs:{key}"
-  return ""
+  return sorted(k for k, size in expected.items() if have.get(k, -1) < size)
 
 
 def rebuild_daily_tar_member_union_in_place(
@@ -8817,33 +8700,30 @@ def rebuild_daily_tar_member_union_in_place(
   stall_warn_s: float | None = None,
   stall_yield_s: float | None = None,
   on_merge_progress: Any | None = None,
-  union_sources: dict[str, str] | None = None,
-  verify_tmp: Callable[[str], str] | None = None,
 ) -> bool:
   """
-  Rebuild the open daily tar to match a union member map via GNU tar.
+  Append to the open daily tar every union member it lacks or holds smaller.
 
-  Each source archive is read once: one GNU ``tar -x`` pass (sealed
-  archives through one ``zstd -d -c`` stream) extracts every member taken
-  from it, first the tar (members whose chosen source is ``tar`` or
-  unknown), then the zst (members chosen from it, and unknown-source
-  members the tar lacked). Each pass is admitted by ``archive_space_admit``
-  for the bytes it extracts. The members are then appended in key order;
-  the merge tmp is written with ``tar -c`` then ``tar -r``, not
-  ``tarfile.open(..., "w")`` or per-name ``TarFile.getmember``.
+  Compares member sizes first, so a tar that already covers the union costs
+  no archive read. The missing copies are extracted from the zst in one GNU
+  ``tar -x`` pass and appended with ``clone_append`` (journalled, rolled back
+  on error), so the merge needs only the missing bytes. A member the tar held
+  smaller is then stored twice: the member map keeps the larger copy,
+  extraction takes the later one (the larger), and dedupe drops the smaller
+  one once space allows.
 
-  Emits rate-limited ``stage_progress`` lines. A finished extract pass
-  counts as progress; while it runs it polls for a hot-path yield, and its
-  byte progress idle-kills a pass that stops reading. Yields cooperatively when there was no progress for ``stall_yield_s``
-  (default 1800s) at a safe checkpoint between member copies, never
-  because total merge elapsed time is large while it advances. Member copy and tmp
-  verify run **outside** the exclusive write lock; ``file_write_lock`` wraps
-  only the final yield check and ``os.replace``.
+  The extract runs outside the write lock and polls for a hot-path yield;
+  its byte progress idle-kills a pass that stops reading. Members go in
+  batches of ``UNION_APPEND_BATCH_MEMBERS``, each under ``file_write_lock``,
+  and a merge that yields between batches keeps what it appended. Emits
+  rate-limited ``stage_progress`` lines and yields when there was no progress
+  for ``stall_yield_s`` at a checkpoint between batches, never because the
+  merge takes long while it advances.
 
   Args:
-    tar_path (str): Daily ``.tar`` path to rewrite.
-    zst_path (str): Sealed ``.tar.zst`` sibling for zst-sourced members.
-    union_members (dict[str, int]): Canonical basename → byte size map.
+    tar_path (str): Daily ``.tar`` path to append to.
+    zst_path (str): Sealed ``.tar.zst`` sibling holding the missing members.
+    union_members (dict[str, int]): Member key -> byte size of the union.
     log_fn (Any): Logger callable.
     tgz_archive_dir (str): Daily archive root for yield checks.
     yield_phase (str): Cooperative yield phase label.
@@ -8852,18 +8732,17 @@ def rebuild_daily_tar_member_union_in_place(
     stall_yield_s (float | None): Seconds of no progress before yield.
     on_merge_progress (Any | None): Optional
       ``(done, total, last_progress_mono)`` callback for manifest updates.
-    union_sources (dict[str, str] | None): Member key -> ``tar`` or ``zst``,
-      the archive holding the chosen copy.
-    verify_tmp (Callable[[str], str] | None): Pass 1 on the finished merge
-      tmp, before the replace; a non-empty return keeps the old tar.
 
   Returns:
-    bool: True on success; False on failure.
+    bool: True when the tar covers the union; False when the zst did not
+      yield a missing member or the append failed.
 
   Raises:
-    DayCloseYieldError: When cooperative yield is required mid-rewrite
-      (hot-path or stall-confirmed).
-    Exception: Unexpected I/O failures during the rewrite (cleaned up).
+    DayCloseYieldError: The space admission refused the missing bytes
+      (``env:ENOSPC``), the tar's members could not be read, the tar changed
+      since they were, or a hot-path or stall-confirmed yield.
+    OSError: The filesystem filled up; the tar was rolled back.
+    Exception: Re-raised as is when it wraps a full filesystem.
 
   Examples:
     >>> rebuild_daily_tar_member_union_in_place("x", "y", {})  # doctest: +SKIP
@@ -8873,17 +8752,44 @@ def rebuild_daily_tar_member_union_in_place(
     check_day_close_yield_or_continue,
     day_close_yield_requested,
   )
+  from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
+    CLONE_HEADER_BYTES,
+    clone_append,
+    clone_capable,
+  )
 
   if not union_members:
     return False
+  identity = archive_identity(tar_path)
+  have = get_mutable_tar_authority_member_map(tar_path)
+  if not have and os.path.getsize(tar_path) > EMPTY_TAR_MAX_BYTES:
+    raise DayCloseYieldError(
+      tar_path, phase=yield_phase, reason="open_tar_members_unavailable"
+    )
+  wanted = {
+    k: int(union_members[k]) for k in members_short_of(have, union_members)
+  }
+  if not wanted:
+    return True
+  keys = list(wanted)
+  batches = [
+    keys[i : i + UNION_APPEND_BATCH_MEMBERS]
+    for i in range(0, len(keys), UNION_APPEND_BATCH_MEMBERS)
+  ]
+  # Without reflink a batch is on disk twice until its extract is removed.
+  copy_room = (
+    0
+    if clone_capable(tar_path)
+    else max(sum(wanted[k] for k in batch) for batch in batches)
+  )
   with archive_space_reserved(
     tar_path,
-    sum(int(v) for v in union_members.values()),
-    op="union_rebuild",
+    sum(wanted.values()) + copy_room + len(wanted) * CLONE_HEADER_BYTES,
+    op="union_extract",
     log_fn=log_fn,
   ) as admitted:
     if not admitted:
-      return False
+      raise DayCloseYieldError(tar_path, phase=yield_phase, reason="env:ENOSPC")
     clock = monotonic_fn if callable(monotonic_fn) else time.monotonic
     warn_s = float(
       RECONCILE_STALL_WARN_S if stall_warn_s is None else stall_warn_s,
@@ -8892,23 +8798,15 @@ def rebuild_daily_tar_member_union_in_place(
       RECONCILE_STALL_YIELD_S if stall_yield_s is None else stall_yield_s,
     )
     day_token = _day_token_for_reconcile_progress(tar_path)
-    members_total = len(union_members)
+    members_total = len(wanted)
     members_done = 0
     merge_started = float(clock())
     last_progress_mono = merge_started
     warn_emitted = False
-    tmp_path = f"{tar_path}.merge.tmp"
-    try:
-      if os.path.exists(tmp_path):
-        os.remove(tmp_path)
-    except OSError:
-      pass
     last_yield_poll = float(clock())
     if callable(on_merge_progress):
       with contextlib.suppress(Exception):
         on_merge_progress(members_done, members_total, last_progress_mono)
-    parent = os.path.dirname(tar_path) or "."
-    extract_dir = tempfile.mkdtemp(prefix="hps_union_extract_", dir=parent)
 
     def _maybe_stall_yield_at_checkpoint() -> None:
       """
@@ -9006,53 +8904,51 @@ def rebuild_daily_tar_member_union_in_place(
         phase=yield_phase,
       )
 
-    sources = union_sources or {}
-    copies: dict[str, tuple[str, str, str]] = {}
+    work = ""
     try:
-      for side, source_path in (("tar", tar_path), ("zst", zst_path)):
-        wanted = {
-          k: int(v)
-          for k, v in union_members.items()
-          if k not in copies and sources.get(k) in (None, side)
-        }
-        if not wanted or not os.path.isfile(source_path):
-          continue
-        _maybe_stall_yield_at_checkpoint()
-        with archive_space_reserved(
-          tar_path, sum(wanted.values()), op="union_extract", log_fn=log_fn
-        ) as admitted:
-          if not admitted:
-            return False
-          _work, tree, found = _extract_member_copies(
-            source_path,
-            wanted,
-            extract_dir,
-            from_zst=side == "zst",
-            on_progress=_on_extract_progress,
-          )
-          # A finished pass counts as progress and restarts the stall window.
-          last_progress_mono = float(clock())
-          warn_emitted = False
-          copies.update((k, (side, tree, p)) for k, p in found.items())
-      for member_name in sorted(union_members):
-        _maybe_stall_yield_at_checkpoint()
-        side, tree, path = copies.get(member_name, ("", "", ""))
-        if not _copy_union_member_into_tar(
-          tmp_path,
-          member_name,
-          union_members[member_name],
-          copy=(tree, path) if path else None,
-          extract_dir=extract_dir,
-          fallback_zst_path=zst_path
-          if side == "tar"
-          and sources.get(member_name) is None
-          and os.path.isfile(zst_path)
-          else "",
+      work, tree, found = _extract_member_copies(
+        zst_path,
+        wanted,
+        os.path.dirname(tar_path) or ".",
+        from_zst=True,
+        on_progress=_on_extract_progress,
+      )
+      if len(found) < len(wanted):
+        detail = ""
+        with (
+          contextlib.suppress(FileNotFoundError),
+          open(os.path.join(work, "tar.stderr"), encoding="utf-8") as fh,
         ):
-          with contextlib.suppress(OSError):
-            os.remove(tmp_path)
-          return False
-        members_done += 1
+          detail = fh.read()
+        if os.strerror(errno.ENOSPC) in detail:
+          raise OSError(errno.ENOSPC, detail.strip()[-200:], tar_path)
+        return False
+      # A finished pass counts as progress and restarts the stall window.
+      last_progress_mono = float(clock())
+      for batch in batches:
+        _maybe_stall_yield_at_checkpoint()
+        names = {found[k]: os.path.relpath(found[k], tree) for k in batch}
+        with file_write_lock(tar_path):
+          recover_interrupted_append(tar_path, log_fn=log_fn)
+          requested, reason = day_close_yield_requested(
+            tar_path,
+            tgz_archive_dir=tgz_archive_dir,
+            phase=yield_phase,
+          )
+          if archive_identity(tar_path) != identity:
+            requested, reason = True, "source_changed"
+          if requested:
+            raise DayCloseYieldError(tar_path, phase=yield_phase, reason=reason)
+          clone_append(tar_path, list(names), log_fn=log_fn, member_names=names)
+          identity = archive_identity(tar_path)
+        invalidate_after_daily_tar_mutation(
+          tar_path,
+          reason="rebuild_tar_member_union",
+          log_fn=log_fn,
+        )
+        for path in names:
+          os.remove(path)
+        members_done += len(batch)
         last_progress_mono = float(clock())
         warn_emitted = False
         if callable(on_merge_progress):
@@ -9072,53 +8968,20 @@ def rebuild_daily_tar_member_union_in_place(
           log_fn=log_fn,
           force=False,
         )
-      if not verify_tar_archive_readable(tmp_path) or (
-        verify_tmp is not None and verify_tmp(tmp_path)
-      ):
-        with contextlib.suppress(OSError):
-          os.remove(tmp_path)
-        return False
-      with file_write_lock(tar_path):
-        recover_interrupted_append(tar_path, log_fn=log_fn)
-        requested, reason = day_close_yield_requested(
-          tar_path,
-          tgz_archive_dir=tgz_archive_dir,
-          phase=yield_phase,
-        )
-        if requested:
-          raise DayCloseYieldError(tar_path, phase=yield_phase, reason=reason)
-        if not _rewrite_keeps_source_member_names(tar_path, tmp_path):
-          raise DayCloseYieldError(
-            tar_path, phase=yield_phase, reason="source_changed"
-          )
-        os.replace(tmp_path, tar_path)
-      invalidate_after_daily_tar_mutation(
-        tar_path,
-        reason="rebuild_tar_member_union",
-        log_fn=log_fn,
-      )
       if log_fn:
         log_fn(
-          f"Rebuilt daily tar union ({len(union_members)} members): {tar_path}",
+          f"Merged {members_done} sealed members into open daily tar "
+          f"({sum(wanted.values())} bytes): {tar_path}",
           flush=True,
         )
       return True
-    except DayCloseYieldError:
-      try:
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
-      except OSError:
-        pass
-      raise
-    except Exception:
-      try:
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
-      except OSError:
-        pass
+    except Exception as exc:
+      if isinstance(exc, DayCloseYieldError) or is_space_error(exc):
+        raise
       return False
     finally:
-      shutil.rmtree(extract_dir, ignore_errors=True)
+      if work:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _maybe_clear_stale_day_ingest_skip_after_reconcile(
@@ -9259,48 +9122,15 @@ def reconcile_open_tar_with_sealed_zst(
     return ReconcileResult(False, action, reason)
   if action == "repair_tar_only":
     return ReconcileResult(False, action, reason)
-  expected: dict[str, tuple[int, str]] | None = None
+  expected: dict[str, int] | None = None
   if action == "merge_and_seal":
-    try:
-      chosen, _ties = chosen_member_copies(
-        ("zst", stream_archive_member_digests(zst_path, stage="tar_merge")),
-        ("tar", stream_archive_member_digests(tar_path, stage="tar_merge")),
-      )
-    except (OSError, RuntimeError, tarfile.TarError) as exc:
-      if log_fn:
-        log_fn(
-          f"ERROR seal guard merge verify failed tar={tar_path} "
-          f"zst={zst_path} reason=member_read_failed:{type(exc).__name__}",
-          flush=True,
-        )
-      return ReconcileResult(False, action, "merge_failed")
-    expected = {k: (c.size, c.sha256) for k, c in chosen.items()}
-    refusals: list[str] = []
-
-    def _pass1(tmp_path: str) -> str:
-      """
-      Prove the merge tmp holds exactly the chosen copy of every key.
-
-      Args:
-        tmp_path (str): Finished ``<day>.tar.merge.tmp``.
-
-      Returns:
-        str: ``""`` when proven, else the refusal reason.
-
-      Examples:
-        >>> # nested pass 1 of reconcile_open_tar_with_sealed_zst
-        >>> None is None
-        True
-      """
-      reason = chosen_set_mismatch(tmp_path, expected)
-      if reason:
-        refusals.append(reason)
-      return reason
-
+    expected = members_by_key(tar_members)
+    for key, size in members_by_key(zst_members).items():
+      expected[key] = max(size, expected.get(key, -1))
     if not rebuild_daily_tar_member_union_in_place(
       tar_path,
       zst_path,
-      {k: c.size for k, c in chosen.items()},
+      expected,
       log_fn=log_fn,
       tgz_archive_dir=tgz_archive_dir,
       yield_phase="tar_merge",
@@ -9308,22 +9138,21 @@ def reconcile_open_tar_with_sealed_zst(
       stall_warn_s=stall_warn_s,
       stall_yield_s=stall_yield_s,
       on_merge_progress=on_merge_progress,
-      union_sources={k: c.source for k, c in chosen.items()},
-      verify_tmp=_pass1,
     ):
-      if refusals:
-        _log_once_per_key(
-          _GZ_GATE_LOG_STATE,
-          f"merge_verify:{archive_identity(zst_path)}:"
-          f"{archive_identity(tar_path)}",
-          f"ERROR seal guard merge verify failed tar={tar_path} "
-          f"zst={zst_path} reason={refusals[0]}",
-          interval_s=_GZ_GATE_LOG_INTERVAL_S,
-          log_fn=log_fn,
-        )
-        return ReconcileResult(False, action, "merge_verify_failed")
       return ReconcileResult(False, action, "merge_failed")
     tar_members = get_mutable_tar_authority_member_map(tar_path)
+    short = members_short_of(tar_members, expected)
+    if short:
+      _log_once_per_key(
+        _GZ_GATE_LOG_STATE,
+        f"merge_verify:{archive_identity(zst_path)}:"
+        f"{archive_identity(tar_path)}",
+        f"ERROR seal guard merge verify failed tar={tar_path} "
+        f"zst={zst_path} reason=member_short:{short[0]} n={len(short)}",
+        interval_s=_GZ_GATE_LOG_INTERVAL_S,
+        log_fn=log_fn,
+      )
+      return ReconcileResult(False, action, "merge_verify_failed")
   if defer_seal and reason in ("tar_superset_of_zst", "divergent_maps"):
     return ReconcileResult(
       True, action, reason, sealed=False, expected_members=expected
@@ -9380,16 +9209,24 @@ def reconcile_open_tar_with_sealed_zst(
     )
   finally:
     release_seal_slot(tar_path)
-  if seal_snapshot == SEAL_SPACE_DENIED:
+  if seal_snapshot in (
+    SEAL_SPACE_DENIED,
+    SEAL_TAR_MISSING,
+    SEAL_TRANSIENT_ZST,
+  ):
     from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
       DayCloseYieldError,
     )
 
     raise DayCloseYieldError(
-      tar_path, phase="reconcile_merge", reason="env:ENOSPC"
+      tar_path,
+      phase="reconcile_merge",
+      reason="env:ENOSPC"
+      if seal_snapshot == SEAL_SPACE_DENIED
+      else seal_snapshot,
     )
-  if seal_snapshot is None and action in ("seal_from_tar", "merge_and_seal"):
-    return ReconcileResult(False, action, "seal_failed")
+  if isinstance(seal_snapshot, str):
+    return ReconcileResult(False, action, seal_snapshot)
   tar_removed = force_remove_uncompressed_tar and not os.path.isfile(tar_path)
   _maybe_clear_stale_day_ingest_skip_after_reconcile(
     tar_path,
@@ -9400,7 +9237,7 @@ def reconcile_open_tar_with_sealed_zst(
     True,
     action,
     reason,
-    sealed=seal_snapshot is not None or action == "noop",
+    sealed=True,
     tar_removed=tar_removed,
   )
 
@@ -10287,7 +10124,7 @@ def _decompress_argv(path: str) -> list[str]:
   Return the argv that writes the uncompressed tar stream of ``path``.
 
   The format comes from the file's magic bytes, not its name, so temps
-  (``<day>.tar.zst.gz2zst.tmp``, ``<day>.tar.merge.tmp``) read correctly:
+  (``<day>.tar.zst.gz2zst.tmp``, ``.gzmerge.tmp``) read correctly:
   gzip -> ``zstd -dc --format=gzip``, anything else that is not zstd -> an
   uncompressed tar (``cat``), zstd (or unreadable) -> ``zstd -dc``.
 
@@ -11179,7 +11016,10 @@ def atomic_seal_tar_to_zst(
     ``SEAL_NEEDS_MERGE`` when the existing zst has a member key the tar lacks
     or holds smaller (the zst is never overwritten then);
     ``SEAL_SPACE_DENIED`` when ``archive_space_admit`` refused it;
-    ``None`` otherwise.
+    ``SEAL_TAR_MISSING``, ``SEAL_TAR_UNREADABLE``, ``SEAL_ZST_EXCEEDS_TAR``
+    (the zst's byte sum is above the tar's) or ``SEAL_TRANSIENT_ZST`` (the
+    existing zst could not be judged, or changed, during the seal) for the
+    other refusals. Every refusal leaves the tar and the zst as they were.
 
   Args:
     tar_path (str): String for tar path.
@@ -11195,19 +11035,18 @@ def atomic_seal_tar_to_zst(
     tgz_archive_dir (str): String for tgz archive dir.
 
   Returns:
-    Any: Value produced by this call (type depends on inputs).
+    Any: ``dict`` member map when the zst holds the tar, else a ``SEAL_*``
+    refusal marker.
 
   Raises:
-    Exception: Raised when ``atomic_seal_tar_to_zst`` hits a ``Exception``
-    failure path.
-    RuntimeError: Raised when ``atomic_seal_tar_to_zst`` hits a
-    ``RuntimeError`` failure path.
+    RuntimeError: No ``zstd`` on PATH, or the tar's members cannot be listed.
+    Exception: Re-raised after the temp zst is removed.
 
   Examples:
     >>> atomic_seal_tar_to_zst(0)  # doctest: +SKIP
   """
   if not os.path.isfile(tar_path):
-    return None
+    return SEAL_TAR_MISSING
   if not shutil.which("zstd"):
     raise RuntimeError("zstd executable not found on PATH")
   if skip_result is None:
@@ -11255,17 +11094,17 @@ def atomic_seal_tar_to_zst(
             # stream is transient and aborts before the compress.
             zst_state = probe_tar_archive_readability(zst_path)
             if zst_state != CORRUPT:
-              raise RuntimeError(
-                f"seal aborted: sealed archive read failed but probe says "
-                f"{zst_state} (transient) {zst_path}"
-              )
+              if log_fn:
+                log_fn(
+                  "Seal refused: sealed archive read failed but probe says "
+                  f"{zst_state} (transient) {zst_path}",
+                  flush=True,
+                )
+              return SEAL_TRANSIENT_ZST
             corrupt_identity = archive_identity(zst_path)
           if existing_members is not None:
-            tar_keys = members_by_key(tar_members)
-            missing = sorted(
-              k
-              for k, size in members_by_key(existing_members).items()
-              if tar_keys.get(k, -1) < size
+            missing = members_short_of(
+              members_by_key(tar_members), members_by_key(existing_members)
             )
             if missing:
               _log_once_per_key(
@@ -11287,7 +11126,7 @@ def atomic_seal_tar_to_zst(
                   f"Seal refused: existing zst byte sum exceeds tar (zst={sum_member_bytes(existing_members)} tar={sum_member_bytes(tar_members)}): {zst_path}",
                   flush=True,
                 )
-              return None
+              return SEAL_ZST_EXCEEDS_TAR
         if not verify_tar_archive_readable(
           tar_path, assume_write_lock_held=True
         ):
@@ -11296,7 +11135,7 @@ def atomic_seal_tar_to_zst(
               f"Seal refused: tar unreadable before compress: {tar_path}",
               flush=True,
             )
-          return None
+          return SEAL_TAR_UNREADABLE
         zstd_compress_tar_to_file(
           tar_path,
           tmp_zst,
@@ -11311,9 +11150,14 @@ def atomic_seal_tar_to_zst(
             # DE-9 / INV-COPY: never overwrite a sealed file we could not read;
             # keep the one the probe judged corrupt, unless it changed since.
             if archive_identity(zst_path) != corrupt_identity:
-              raise RuntimeError(
-                f"seal aborted: sealed archive changed during seal {zst_path}"
-              )
+              if log_fn:
+                log_fn(
+                  "Seal refused: sealed archive changed during seal "
+                  f"{zst_path}",
+                  flush=True,
+                )
+              os.remove(tmp_zst)
+              return SEAL_TRANSIENT_ZST
             corrupt_copy = f"{zst_path}.corrupt.{int(time.time())}"
             os.replace(zst_path, corrupt_copy)
             if log_fn:
@@ -11523,10 +11367,10 @@ def _seal_one_daily_tar(
     uncompressed tar.
 
   Returns:
-    bool | str: True when the seal ran without raising, False when it failed
-    (the failure and zstd's stderr are logged), ``SEAL_NEEDS_MERGE`` when the
-    seal guard routed the day to the union merge, ``SEAL_SPACE_DENIED`` when
-    the space admission refused it.
+    bool | str: True when the zst holds the tar, False when the seal failed
+    (the failure and zstd's stderr are logged), else the ``SEAL_*`` refusal of
+    ``atomic_seal_tar_to_zst``; a compress that filled the filesystem is
+    ``SEAL_SPACE_DENIED`` too.
 
   Examples:
     It runs on a seal worker thread (it sets that thread's title and log
@@ -11573,12 +11417,11 @@ def _seal_one_daily_tar(
         remaining_raw_by_gz=remaining_raw_by_gz,
         force_remove_uncompressed_tar=force_remove_uncompressed_tar,
       )
-      if sealed_members in (SEAL_NEEDS_MERGE, SEAL_SPACE_DENIED):
-        return sealed_members
       # A refused or failed seal proves nothing new about the zst, so the
       # drop's two archive streams wait for a seal that placed or kept one.
-      if isinstance(sealed_members, dict):
-        drop_legacy_gz_if_equivalent_to_zst(gz_path, zst_path, log_fn=log_fn)
+      if isinstance(sealed_members, str):
+        return sealed_members
+      drop_legacy_gz_if_equivalent_to_zst(gz_path, zst_path, log_fn=log_fn)
   except (subprocess.CalledProcessError, RuntimeError, TimeoutError) as exc:
     stderr = str(getattr(exc, "stderr", "") or "").strip()[-500:]
     if log_fn:
@@ -11587,7 +11430,7 @@ def _seal_one_daily_tar(
         + (f" stderr={stderr!r}" if stderr else ""),
         flush=True,
       )
-    return False
+    return SEAL_SPACE_DENIED if is_space_error(exc) else False
   return True
 
 
@@ -11608,6 +11451,7 @@ def seal_dirty_daily_archives(
   only_when_no_remaining_raw: bool = False,
   needs_merge_out: set[str] | None = None,
   space_denied_out: set[str] | None = None,
+  refused_out: dict[str, str] | None = None,
 ) -> list[str]:
   """
   Seal every dirty ``YYYY-MM-DD.tar`` under ``daily_archive_dir`` per policy.
@@ -11639,6 +11483,8 @@ def seal_dirty_daily_archives(
       returned ``SEAL_NEEDS_MERGE`` (not counted as failed).
     space_denied_out (set[str] | None): Receives the daily tars whose seal
       returned ``SEAL_SPACE_DENIED`` (not counted as failed).
+    refused_out (dict[str, str] | None): Receives daily tar -> marker for
+      every other ``SEAL_*`` refusal (not counted as failed).
 
   Returns:
     list[str]: Daily tar paths whose seal failed (logged with zstd stderr);
@@ -11723,6 +11569,13 @@ def seal_dirty_daily_archives(
   ):
     if out is not None:
       out.update(c[0] for c, result in results if result == marker)
+  if refused_out is not None:
+    refused_out.update(
+      (c[0], result)
+      for c, result in results
+      if isinstance(result, str)
+      and result not in (SEAL_NEEDS_MERGE, SEAL_SPACE_DENIED)
+    )
   return [c[0] for c, result in results if not result]
 
 
@@ -12445,16 +12298,57 @@ def filter_files_to_add_to_archive(
     ['/nonexistent/h/1']
   """
   from hpcperfstats.dbload.lib.sync_timedb_sealed_member_map import (
-    raw_path_in_sealed_members,
+    COVERED,
+    PREFIX_MISMATCH,
+    raw_coverage_in_members,
   )
 
   to_add = []
   for path in stats_files:
-    if not raw_path_in_sealed_members(path, existing_members, archive_path):
+    coverage = raw_coverage_in_members(path, existing_members, archive_path)
+    if coverage != COVERED:
       to_add.append(path)
+      # A mismatch is stored under its own ``.vN`` name; any other smaller
+      # copy lands under the member's name, and extraction takes the later.
+      if coverage != PREFIX_MISMATCH:
+        _warn_smaller_copy(path, existing_members, archive_path)
     elif debug:
       log_print(f"file {path} found in archive, skipping")
   return to_add
+
+
+def _warn_smaller_copy(
+  path: str, members: dict[str, int], archive_path: str | None
+) -> None:
+  """
+  Log when an append adds a smaller copy than the archive already holds.
+
+  Args:
+    path (str): Raw file about to be appended.
+    members (dict[str, int]): Member key -> size of the archive.
+    archive_path (str | None): Archive the append goes to.
+
+  Returns:
+    None
+
+  Examples:
+    >>> _warn_smaller_copy("/nonexistent/h/1", {"h/1": 3}, None)
+  """
+  key = get_tar_member_name(str(path))
+  archived = int(members.get(key, -1))
+  try:
+    size = os.stat(path).st_size
+  except OSError:
+    return
+  if archived > size:
+    _log_once_per_key(
+      _SMALLER_COPY_LOG_STATE,
+      str(archive_path or os.path.dirname(path)),
+      f"WARNING archive append adds a smaller copy archive={archive_path} "
+      f"member={key} raw_size={size} archived_size={archived}",
+      interval_s=_GZ_GATE_LOG_INTERVAL_S,
+      log_fn=log_print,
+    )
 
 
 def get_verified_files_to_remove(

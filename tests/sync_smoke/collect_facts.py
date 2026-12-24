@@ -82,6 +82,10 @@ Attributes:
   RAW_STAT_BUDGET (int): ``stat`` calls of the sealed-day raw listing.
   UNCOVERED_CAP (int): Uncovered sealed-day raw rows emitted.
   PRE_RESTORE_INFIX (str): Corrupt-tar safety copy infix.
+  RESTORED_MARKER_SUBDIR (str): Restored-tar marker directory (daily dir).
+  UNPARSABLE_BASENAME (str): Quarantine manifest basename.
+  QUARANTINE_TERMINAL_CLASSES (frozenset[str]): Quarantine classes the
+    product never restores.
   JOB_KINDS_LIST (tuple[str, ...]): Job store FIFO list kinds.
   DAY_RE (re.Pattern[str]): Leading ``YYYY-MM-DD`` of a daily file name.
   QUARANTINE_TERMINAL_STATUSES (frozenset[str]): Manifest entry statuses
@@ -137,6 +141,9 @@ RAW_SCAN_TIME_BUDGET_S = 20.0
 RAW_STAT_BUDGET = 20000
 UNCOVERED_CAP = 1000
 PRE_RESTORE_INFIX = ".pre-restore."
+RESTORED_MARKER_SUBDIR = ".sync_timedb_restored_tars"
+UNPARSABLE_BASENAME = ".sync_timedb_unparsable_raw.json"
+QUARANTINE_TERMINAL_CLASSES = frozenset({"parse", "empty", "exhausted"})
 
 # sync_timedb_persistence.PERSISTENCE_ARTIFACT_REGISTRY plus the
 # unregistered self-validating files.
@@ -147,7 +154,7 @@ REGISTRY_SIDECARS: dict[str, str] = {
   "archive_maint_hints": ".sync_archive_maint_hints.json",
   "day_close_manifest": ".sync_timedb_async_day_close.json",
   "day_raw_removal_dir": MANIFEST_SUBDIR,
-  "unparsable_raw": ".sync_timedb_unparsable_raw.json",
+  "unparsable_raw": UNPARSABLE_BASENAME,
   "zero_host_ingest_mark": ".sync_timedb_zero_host_ingest_mark.json",
   "file_complete_ingest_mark": ".sync_timedb_file_complete_ingest_mark.json",
   "job_store_snapshot": JOB_STORE_BASENAME,
@@ -168,6 +175,7 @@ QUARANTINE_TERMINAL_STATUSES = frozenset(
   {"skipped_quarantine", "skipped_active_segment"}
 )
 _PHASE_RE = re.compile(rb'"phase"\s*:\s*"([a-z_]+)"')
+_REVERIFY_RE = re.compile(rb'"reverify_cycles"\s*:\s*(\d+)')
 _DEGRADED_RE = re.compile(rb'"degraded"\s*:\s*(true|false)')
 _DAY_SKIP_RE = re.compile(rb'"day_skip"\s*:\s*(null|\{[^{}]*\})')
 
@@ -357,7 +365,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
     dict: ``archive_dir``, ``daily_archive_dir`` (str | None), ``config``
     section (``source``, ``seal_quiet_h``, ``keep_uncompressed_tar``), and
     ``scratch_max_idle_h`` (float | None), ``timezone`` and
-    ``host_name_ext`` (str | None), which the sections that use them record.
+    ``host_name_ext`` (str | None) and ``reverify_cap`` (int | None), which
+    the sections that use them record.
 
   Examples:
     >>> ns = argparse.Namespace(archive_dir="/a", daily_archive_dir="/d")
@@ -377,6 +386,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
     "scratch_max_idle_h": None,
     "timezone": None,
     "host_name_ext": None,
+    "reverify_cap": None,
   }
   try:
     from hpcperfstats.dbload.lib import conf_parser as cfg
@@ -392,6 +402,7 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
       ("scratch_max_idle_h", "get_sync_archive_scratch_max_idle_hours"),
       ("timezone", "get_timezone"),
       ("host_name_ext", "get_host_name_ext"),
+      ("reverify_cap", "get_sync_noprogress_escalate_after"),
     ):
       if key == "archive_dir" and archive:
         continue
@@ -414,6 +425,8 @@ def resolve_paths(args: argparse.Namespace, col: _Collector) -> dict:  # noqa: F
         config[key] = float(value)
       elif key == "scratch_max_idle_h":
         extra[key] = float(value)
+      elif key == "reverify_cap":
+        extra[key] = int(value)
       elif key in ("timezone", "host_name_ext"):
         extra[key] = str(value or "").strip() or None
       else:
@@ -1721,6 +1734,184 @@ def collect_late_hold(archive_dir: str | None) -> dict:
   return {"present": True, "entries": entries}
 
 
+def _restored_tar(daily_dir: str, day: str, st: os.stat_result) -> bool:
+  """Return whether a day's open tar carries a live restored-tar marker.
+
+  Mirrors ``archive_space_budget.tar_is_restored`` for a finished restore
+  (the marker names the tar's inode) and an intent marker (inode null).
+
+  Args:
+    daily_dir (str): Daily archive directory.
+    day (str): ``YYYY-MM-DD``.
+    st (os.stat_result): The tar's ``stat``.
+
+  Returns:
+    bool: True for a restored tar; False without a valid marker.
+
+  Examples:
+    >>> _restored_tar("/nonexistent", "2026-01-01", os.stat("/"))
+    False
+  """
+  doc, _reason = _load_json_capped(
+    os.path.join(daily_dir, RESTORED_MARKER_SUBDIR, f"{day}.json"),
+    SMALL_SIDECAR_MAX_BYTES,
+  )
+  return isinstance(doc, dict) and doc.get("tar_ino") in (None, st.st_ino)
+
+
+def _sidecar_entries(path: str) -> list[dict]:
+  """Return the ``entries`` list of a capped JSON sidecar.
+
+  Args:
+    path (str): Sidecar path.
+
+  Returns:
+    list[dict]: Its object entries; empty when absent or unreadable.
+
+  Examples:
+    >>> _sidecar_entries("/nonexistent.json")
+    []
+  """
+  doc, _reason = _load_json_capped(path, SIDECAR_MAX_BYTES)
+  entries = doc.get("entries") if isinstance(doc, dict) else doc
+  return [e for e in entries or [] if isinstance(e, dict)]
+
+
+def _held_file(path: str, disk_path: str, entry: dict, source: str) -> dict:
+  """Build one ``held_files`` row from a dead letter or quarantine entry.
+
+  Args:
+    path (str): Raw file the day waits for (its original path).
+    disk_path (str): Where the file is now.
+    entry (dict): Sidecar entry.
+    source (str): ``dead_letter`` or ``quarantine``.
+
+  Returns:
+    dict: The row (``facts_schema.json`` ``stuck_days.held_files``).
+
+  Examples:
+    >>> _held_file("/a/h/x", "/a/h/x", {"reason": "r"}, "dead_letter")["size"]
+  """
+  try:
+    size = os.stat(disk_path).st_size
+  except OSError:
+    size = None
+  last = _float_or_none(entry.get("recorded_at") or entry.get("quarantined_at"))
+  return {
+    "path": path,
+    "day": _identity_day(path),
+    "size": size,
+    "source": source,
+    "failure_class": str(entry.get("failure_class") or "") or None,
+    "reason": str(entry.get("reason") or "")[:200],
+    "error_detail": str(entry.get("error_detail") or "")[:500] or None,
+    "attempt": _int_or_none(entry.get("attempt")),
+    "cycle": _int_or_none(entry.get("cycle")),
+    "first_recorded_at": _float_or_none(entry.get("first_recorded_at")) or last,
+    "last_recorded_at": last,
+  }
+
+
+def collect_stuck_days(
+  archive_dir: str | None,
+  daily_dir: str | None,
+  reverify_cap: int | None,
+  now: float,
+  cap: int = JOB_STORE_MAX_BYTES,
+) -> dict:
+  """Collect what keeps past days from sealing or dropping their tar.
+
+  Args:
+    archive_dir (str | None): Archive directory.
+    daily_dir (str | None): Daily archive directory.
+    reverify_cap (int | None): ``sync_noprogress_escalate_after``.
+    now (float): Collection time.
+    cap (int): Job store byte cap; past it queued appends are not listed.
+
+  Returns:
+    dict: ``open_tars`` (every day with a ``.tar``: seconds since its end,
+    restored marker, sealed sibling), ``append_pending`` (days with a live
+    ingest or append dead letter or a queued append; ``since`` is the oldest
+    dead letter, None for queued work only), ``reverify`` (days with
+    ``reverify_cycles`` above 0) with ``reverify_cap``, and ``held_files``
+    (retryable dead letters past their first cooldown and restorable
+    quarantines, capped); or ``skipped``.
+
+  Examples:
+    >>> collect_stuck_days(None, None, None, 0.0)
+    {'skipped': 'archive_dir or daily_archive_dir unknown'}
+  """
+  if not archive_dir or not daily_dir:
+    return _skipped("archive_dir or daily_archive_dir unknown")  # noqa: F821
+  tars = []
+  if os.path.isdir(daily_dir):
+    with os.scandir(daily_dir) as it:
+      names = {entry.name: entry for entry in it}
+    for name, entry in sorted(names.items()):
+      day = _day_of(name)
+      if day and name == f"{day}.tar":
+        tars.append(
+          {
+            "day": day,
+            "ended_s": round(now - _day_end_epoch(day), 3),
+            "restored": _restored_tar(daily_dir, day, entry.stat()),
+            "sealed": f"{day}.tar.zst" in names,
+          }
+        )
+  pending: dict[str, float | None] = {}
+  held = []
+  dl_path = os.path.join(archive_dir, QUEUE_DEAD_LETTER_BASENAME)
+  for e in _sidecar_entries(dl_path):
+    if e.get("kind") not in ("ingest", "append") or e.get("terminal"):
+      continue
+    path = str(e.get("identity") or "").split("|", 1)[0]
+    day = _identity_day(path)
+    first = _float_or_none(e.get("first_recorded_at") or e.get("recorded_at"))
+    if day and first is not None:
+      pending[day] = min(first, pending.get(day) or first)
+    if (
+      (_int_or_none(e.get("cycle")) or 0) > 1
+      and not e.get("space")
+      and not e.get("owner_day")
+    ):
+      held.append(_held_file(path, path, e, "dead_letter"))
+  doc, _reason = _load_json_capped(
+    os.path.join(archive_dir, JOB_STORE_BASENAME), cap
+  )
+  lists = (doc.get("lists") or {}) if isinstance(doc, dict) else {}
+  for ident in lists.get("append") or []:
+    day = _identity_day(ident)
+    if day:
+      pending.setdefault(day, None)
+  for e in _sidecar_entries(os.path.join(archive_dir, UNPARSABLE_BASENAME)):
+    klass = str(e.get("failure_class") or "")
+    if klass and klass not in QUARANTINE_TERMINAL_CLASSES:
+      original = str(e.get("original_path") or "")
+      now_at = str(e.get("quarantined_path") or original)
+      held.append(_held_file(original, now_at, e, "quarantine"))
+  reverify = []
+  folder = os.path.join(archive_dir, MANIFEST_SUBDIR)
+  for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+    day = _day_of(name)
+    if not day or not name.endswith(".json"):
+      continue
+    with open(os.path.join(folder, name), "rb") as fh:
+      head = _REVERIFY_RE.search(fh.read(MANIFEST_FULL_PARSE_MAX_BYTES))
+    if head and int(head[1]):
+      reverify.append({"day": day, "cycles": int(head[1])})
+  rows, truncated = _capped(held)
+  return {
+    "open_tars": tars,
+    "append_pending": [
+      {"day": d, "since": since} for d, since in sorted(pending.items())
+    ],
+    "reverify": reverify,
+    "reverify_cap": reverify_cap,
+    "held_files": rows,
+    "held_files_truncated": truncated,
+  }
+
+
 def collect_statvfs(paths: dict[str, str | None]) -> dict:
   """Return free space of each archive filesystem.
 
@@ -2211,6 +2402,15 @@ def collect(argv: list[str] | None = None) -> dict:
       paths["host_name_ext"],
     ),
     "late_hold": col.guard("late_hold", collect_late_hold, archive),
+    "stuck_days": col.guard(
+      "stuck_days",
+      collect_stuck_days,
+      archive,
+      daily,
+      paths["reverify_cap"],
+      now,
+      args.job_store_max_bytes,
+    ),
     "statvfs": col.guard(
       "statvfs",
       collect_statvfs,

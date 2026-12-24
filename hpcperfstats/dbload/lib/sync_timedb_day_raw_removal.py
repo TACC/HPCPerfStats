@@ -56,7 +56,10 @@ from typing import Any
 from django.db import close_old_connections
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
-from hpcperfstats.dbload.lib import sync_timedb_job_discover as jd
+from hpcperfstats.dbload.lib import (
+  sync_timedb_job_discover as jd,
+  sync_timedb_space_pressure as space,
+)
 from hpcperfstats.dbload.lib.archive_compress import compressed_sibling_paths
 from hpcperfstats.dbload.lib.file_locking import (
   cleanup_orphan_fnctl_lock_sidecars,
@@ -1206,7 +1209,6 @@ class _DayRawRemovalState:
       >>> _DayRawRemovalState()._raw_gate_released(1)  # doctest: +SKIP
       False
     """
-    from hpcperfstats.dbload.lib import sync_timedb_space_pressure as space
 
     with self._lock:
       first = self._manifest.get("first_raw_gate_block_at")
@@ -1336,12 +1338,55 @@ class _DayRawRemovalState:
         flush=True,
       )
 
+  def _blocking_raw_is_sealed_under_pressure(
+    self, blocking: dict[str, list[str]]
+  ) -> bool:
+    """
+    Return True when space pressure lets the tar go before its raw.
+
+    Raw the sealed map covers (DL-3) may still wait for its DB proof; the
+    tar adds no copy of it. Every raw file named for the day must be covered
+    (the raw gate finds none unarchived and no live segment); one missing
+    from the ``.tar.zst`` keeps the tar, so the day never needs a restore.
+
+    Args:
+      blocking (dict[str, list[str]]): Raw paths that hold the tar drop.
+
+    Returns:
+      bool: True when the tar may be dropped although raw remains.
+
+    Raises:
+      RawGateCheckError: The raw gate could not list the day.
+
+    Examples:
+      >>> _DayRawRemovalState()._blocking_raw_is_sealed_under_pressure({})
+      ... # doctest: +SKIP
+      False
+    """
+    if not space.under_pressure(self.tar_path):
+      return False
+    zst_path, _gz_path = compressed_sibling_paths(self.tar_path)
+    members = sealed_members_lookup(zst_path)
+    if members is None or not all(
+      raw_path_in_sealed_members(path, members, zst_path)
+      for paths in blocking.values()
+      for path in paths
+      if os.path.exists(path)
+    ):
+      return False
+    closed, live = self.raw_gate_blockers(note=False)
+    return not closed and not live
+
   def try_finish_tar_drop_if_ready(self) -> bool:
     """
     Drop ``.tar`` when sealed and no closed raw files remain on disk.
 
+    Under space pressure raw the sealed copy covers does not hold the tar
+    (``_blocking_raw_is_sealed_under_pressure``); the manifest then stays
+    open, because that raw is still to be deleted.
+
     Returns:
-      bool: True or False for this check.
+      bool: True when the tar is gone.
 
     Examples:
       >>> _DayRawRemovalState().try_finish_tar_drop_if_ready()  # doctest: +SKIP
@@ -1355,18 +1400,29 @@ class _DayRawRemovalState:
     remaining_raw = self._remaining_raw_paths_blocking_tar_drop(
       note_gate_block=True
     )
-    if remaining_raw_by_gz_has_paths_on_disk(remaining_raw, zst_path):
+    raw_left = remaining_raw_by_gz_has_paths_on_disk(remaining_raw, zst_path)
+    if raw_left and not self._blocking_raw_is_sealed_under_pressure(
+      remaining_raw
+    ):
       self._log_tar_drop_skip("remaining_raw_on_disk")
       return False
     remove_verified_uncompressed_daily_tars(
       self.tgz_archive_dir,
       log_fn=self.log_fn,
-      remaining_raw_by_gz=remaining_raw,
+      remaining_raw_by_gz={} if raw_left else remaining_raw,
       force_remove_uncompressed_tar=False,
       only_daily_tar_paths={self.tar_path},
     )
     if os.path.isfile(self.tar_path):
       return False
+    if raw_left:
+      if self.log_fn:
+        self.log_fn(
+          "Day raw removal tar drop under space pressure "
+          f"day={self.day_date.isoformat()} (all remaining raw is sealed)",
+          flush=True,
+        )
+      return True
     with self._lock:
       if self._manifest.get("phase") != PHASE_DONE:
         self._manifest["phase"] = PHASE_DONE
@@ -1687,9 +1743,8 @@ class _DayRawRemovalState:
 
     Each reopen (DE-25 frozen done, DE-26 late raw) bumps
     ``reverify_cycles``; a passing post-seal parity resets it. Past
-    ``sync_noprogress_escalate_after`` the day stops looping silently and
-    surfaces as ``verify_failed`` (dead-letter cooldown, then a visible
-    terminal ERROR).
+    ``sync_noprogress_escalate_after`` the day stops looping silently
+    (``settle_spent_reverify_budget``).
 
     Returns:
       bool: True when the bound is exceeded.
@@ -1701,6 +1756,35 @@ class _DayRawRemovalState:
     with self._lock:
       cycles = int(self._manifest.get("reverify_cycles") or 0)
     return cycles > int(cfg.get_sync_noprogress_escalate_after())
+
+  def settle_spent_reverify_budget(self) -> bool:
+    """
+    Return True when the budget is spent and tar and zst still differ.
+
+    A spent budget is always reset: with parity the repairs worked and the
+    claim goes on; without it the claim ends in the dead-letter cooldown and
+    the readmitted claim starts with a full budget.
+
+    Returns:
+      bool: True when this claim must stop (``reverify_exhausted``).
+
+    Examples:
+      >>> _DayRawRemovalState().settle_spent_reverify_budget()  # doctest: +SKIP
+      False
+    """
+    if not self.reverify_exhausted():
+      return False
+    parity = os.path.isfile(self.tar_path) and bool(
+      validate_post_seal_tar_zst_parity(
+        self.tar_path,
+        log_fn=self.log_fn,
+        validation_cache=self._validation_cache,
+      )
+    )
+    with self._lock:
+      self._manifest["reverify_cycles"] = 0
+    self._persist_manifest()
+    return not parity
 
   def note_sealed_archive_changed(self) -> None:
     """

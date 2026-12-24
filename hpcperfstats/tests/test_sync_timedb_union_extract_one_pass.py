@@ -4,7 +4,8 @@ hpcperfstats01 2026-12-10 (build dab82eda): day_close ``reconcile_merge`` for
 2025-04-04 ran 24 h and copied 646 of 1,387 members, because every member ran
 its own ``zstd -d -c <day>.tar.zst | tar -x ... <key>``, decompressing the
 whole 11 GB zst (about 155 GB of tar) per member. Each source archive now gets
-one ``tar -x -T <list>`` pass for all of its members (DE-47).
+one ``tar -x -T <list>`` pass for all of its members (DE-47); the merge reads
+only the zst, for the members the open tar lacks.
 """
 
 from __future__ import annotations
@@ -19,7 +20,10 @@ import time
 import pytest
 
 import hpcperfstats.dbload.lib.sync_timedb_archive_helpers as helpers
-from hpcperfstats.dbload.lib import sync_timedb_day_close_cooperation as coop
+from hpcperfstats.dbload.lib import (
+  sync_timedb_day_close_cooperation as coop,
+  sync_timedb_tar_clone_append as tca,
+)
 from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
   DayCloseYieldError,
 )
@@ -89,7 +93,7 @@ def quiet_rebuild(monkeypatch):
   )
 
 
-def _rebuild(tar, zst, union, sources=None, **kw):
+def _rebuild(tar, zst, union, **kw):
   return helpers.rebuild_daily_tar_member_union_in_place(
     str(tar),
     str(zst),
@@ -97,7 +101,6 @@ def _rebuild(tar, zst, union, sources=None, **kw):
     log_fn=None,
     stall_warn_s=9999,
     stall_yield_s=99999,
-    union_sources=sources,
     **kw,
   )
 
@@ -118,42 +121,29 @@ def _day(tmp_path, n=6):
 
 
 @pytest.mark.usefixtures("quiet_rebuild")
-def test_union_merge_reads_each_source_archive_once(tmp_path, popen_calls):
-  """N members from two archives: one extract per archive, one zstd -d."""
+def test_union_merge_reads_the_zst_once_and_never_the_tar(
+  tmp_path, popen_calls
+):
+  """N missing members: one extract, one zstd -d; tar copies stay put."""
   tar, zst, union = _day(tmp_path, n=6)
-  sources = {k: ("tar" if "/t" in k else "zst") for k in union}
-  assert _rebuild(tar, zst, union, sources) is True
-  assert len(_extract_runs(popen_calls)) == 2
+  before = list(_members(tar))
+  assert _rebuild(tar, zst, union) is True
+  assert len(_extract_runs(popen_calls)) == 1
   assert len(_decompress_runs(popen_calls)) == 1
   merged = _members(tar)
-  assert list(merged) == sorted(union)
+  assert list(merged) == [*before, *(f"h/z{i}" for i in range(6))]
   assert merged["h/t0"] == b"T" and merged["h/z5"] == b"Z" * 7
   assert not [p for p in os.listdir(tmp_path) if p.startswith("hps_union")]
 
 
 @pytest.mark.usefixtures("quiet_rebuild")
-def test_unknown_source_member_missing_from_tar_comes_from_zst(
-  tmp_path, popen_calls
-):
-  """No chosen source: tar first, then the zst for what the tar lacks."""
-  tar, zst, union = _day(tmp_path, n=3)
-  assert _rebuild(tar, zst, union, None) is True
-  assert len(_extract_runs(popen_calls)) == 2
-  merged = _members(tar)
-  assert merged["h/t0"] == b"T"
-  assert merged["h/z1"] == b"Z" * 3
-
-
-@pytest.mark.usefixtures("quiet_rebuild")
-def test_member_chosen_from_tar_is_never_read_from_zst(tmp_path):
-  """A ``tar``-sourced key absent from the tar fails the merge."""
+def test_member_in_neither_archive_fails_the_merge(tmp_path):
+  """A union member the zst does not hold appends nothing."""
   tar, zst, union = _day(tmp_path, n=2)
-  union["h/z0"] = 2
-  sources = dict.fromkeys(union, "tar")
+  union["h/missing"] = 2
   before = tar.read_bytes()
-  assert _rebuild(tar, zst, union, sources) is False
+  assert _rebuild(tar, zst, union) is False
   assert tar.read_bytes() == before
-  assert not os.path.exists(f"{tar}.merge.tmp")
 
 
 def test_extract_keeps_the_key_spelling_with_the_wanted_size(tmp_path):
@@ -202,10 +192,11 @@ def test_merge_cleans_its_extract_dir_on_exception(tmp_path, monkeypatch):
   def boom(*_a, **_k):
     raise RuntimeError("append exploded")
 
-  monkeypatch.setattr(helpers, "_gnu_tar_append_extracted_member", boom)
+  monkeypatch.setattr(tca, "_write_members", boom)
+  before = _members(tar)
   assert _rebuild(tar, zst, union) is False
+  assert _members(tar) == before
   assert not [p for p in os.listdir(tmp_path) if p.startswith("hps_union")]
-  assert not os.path.exists(f"{tar}.merge.tmp")
 
 
 def _slow_tar(tmp_path, monkeypatch, sleep_s):
@@ -239,7 +230,6 @@ def test_hot_path_yield_mid_extract_kills_the_pass_and_cleans_up(
   with pytest.raises(DayCloseYieldError):
     _rebuild(tar, zst, union)
   assert not [p for p in os.listdir(tmp_path) if p.startswith("hps_union")]
-  assert not os.path.exists(f"{tar}.merge.tmp")
 
 
 @pytest.mark.usefixtures("quiet_rebuild")
@@ -260,7 +250,6 @@ def test_long_extract_pass_is_not_judged_stalled(tmp_path, monkeypatch):
     monotonic_fn=fast_clock,
     stall_warn_s=1e9,
     stall_yield_s=1500.0,
-    union_sources={k: "tar" if "/t" in k else "zst" for k in union},
   )
   assert ok is True
 
@@ -278,9 +267,12 @@ def test_union_extract_space_denial_extracts_nothing(
     return op != "union_extract"
 
   monkeypatch.setattr(helpers, "archive_space_admit", admit)
-  sources = {k: "tar" if "/t" in k else "zst" for k in union}
-  assert _rebuild(tar, zst, union, sources) is False
-  assert ("union_extract", 1 + 2 + 3) in ops
+  monkeypatch.setattr(tca, "clone_capable", lambda *_a: True)
+  with pytest.raises(DayCloseYieldError) as caught:
+    _rebuild(tar, zst, union)
+  assert caught.value.reason == "env:ENOSPC"
+  headers = 3 * tca.CLONE_HEADER_BYTES
+  assert ops == [("union_extract", 2 + 3 + 4 + headers)]
   assert _extract_runs(popen_calls) == []
   assert not [p for p in os.listdir(tmp_path) if p.startswith("hps_union")]
 

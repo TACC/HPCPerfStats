@@ -1474,3 +1474,101 @@ def test_seal_guard_merge_without_reconcile_ok_warns():
   out = run(cid, make_ctx(bad, tier="t1"))
   assert sev(out) == {"warn"} and "2026-11-01" in out[0].message
   assert sev(run(cid, make_ctx([census(1)], tier="t1"))) == {"n/a"}
+
+
+def _stage_exit(sec, stage, result, reason="", day="2026-11-01"):
+  tail = f" reason={reason}" if reason else ""
+  return line(
+    sec,
+    "day-close",
+    f"queue_orchestrator day_close stage_exit day={day} stage={stage}"
+    f" result={result}{tail}",
+  )
+
+
+def test_seal_ok_then_failed_parity_is_flagged():
+  cid = "SYNC-SEAL-FALSE-OK"
+  once = [
+    _stage_exit(1, "seal", "ok"),
+    _stage_exit(2, "post_seal_verify", "fail", "verify_false"),
+  ]
+  assert sev(run(cid, make_ctx(once, tier="t1"))) == {"warn"}
+  twice = [
+    *once,
+    _stage_exit(60, "seal", "ok"),
+    _stage_exit(61, "post_seal_verify", "fail", "verify_false"),
+  ]
+  out = run(cid, make_ctx(twice, tier="t1"))
+  assert sev(out) == {"fail"} and "2026-11-01" in out[0].message
+
+
+def test_merge_ok_then_seal_guard_is_flagged():
+  cid = "SYNC-SEAL-FALSE-OK"
+  bad = [
+    _stage_exit(1, "reconcile_merge", "ok"),
+    _stage_exit(2, "seal", "yielded", "seal_guard_merge"),
+  ]
+  assert sev(run(cid, make_ctx(bad, tier="t1"))) == {"warn"}
+
+
+def test_deferred_seal_and_healthy_days_are_not_false_oks():
+  cid = "SYNC-SEAL-FALSE-OK"
+  good = [
+    _stage_exit(1, "seal", "ok", "deferred_raw_not_in_tar"),
+    _stage_exit(2, "post_seal_verify", "fail", "verify_false"),
+    _stage_exit(3, "reconcile_merge", "ok", day="2026-11-02"),
+    _stage_exit(4, "seal", "ok", day="2026-11-02"),
+    _stage_exit(5, "post_seal_verify", "ok", day="2026-11-02"),
+    _stage_exit(6, "seal", "yielded", "seal_guard_merge", day="2026-11-02"),
+  ]
+  assert sev(run(cid, make_ctx(good, tier="t1"))) == {"info"}
+
+
+def test_zst_exceeds_tar_reports_sums_and_colliding_names():
+  cid = "SYNC-SEAL-REFUSED"
+  rows = [
+    line(
+      1,
+      "archive-seal",
+      "WARN: tar member key collision tar=/d/2026-11-01.tar key=h/1"
+      " names=['a/h/1', 'b/h/1']",
+    ),
+    line(
+      2,
+      "archive-seal",
+      "Seal refused: existing zst byte sum exceeds tar (zst=20 tar=10):"
+      " /d/2026-11-01.tar.zst",
+    ),
+  ]
+  [f] = run(cid, make_ctx(rows, tier="t1"))
+  assert f.severity == "warn"
+  assert f.actual["2026-11-01"]["zst_bytes"] == 20
+  assert f.actual["2026-11-01"]["tar_bytes"] == 10
+  assert "a/h/1" in f.actual["2026-11-01"]["collisions"][0]
+  assert sev(run(cid, make_ctx([], tier="t1"))) == {"info"}
+
+
+def test_smaller_copy_append_warns():
+  cid = "SYNC-APPEND-SMALLER-COPY"
+  bad = line(
+    1,
+    "archive-pool",
+    "WARNING archive append adds a smaller copy archive=/d/2026-11-01.tar"
+    " member=h/1 raw_size=5 archived_size=9",
+  )
+  assert sev(run(cid, make_ctx([bad], tier="t1"))) == {"warn"}
+  assert sev(run(cid, make_ctx([], tier="t1"))) == {"info"}
+
+
+def test_held_files_warn_and_need_their_facts_section():
+  cid = "SYNC-HELD-FILES"
+  row = {"path": "/a/h/1", "day": "2026-11-01", "first_recorded_at": BASE}
+  facts = {
+    "collected_at": BASE + 7200,
+    "stuck_days": {"held_files": [row], "held_files_truncated": 0},
+  }
+  [f] = run(cid, make_ctx([], tier="t1", facts=facts))
+  assert f.severity == "warn" and f.actual[0]["held_h"] == 2.0
+  facts["stuck_days"]["held_files"] = []
+  assert sev(run(cid, make_ctx([], tier="t1", facts=facts))) == {"info"}
+  assert sev(run(cid, make_ctx([], tier="t1"))) == {"skipped"}

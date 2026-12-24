@@ -5,6 +5,8 @@ Attributes:
   _DAY_REMAINDER_LOCK: Mutex for the in-memory day remainder maps.
   _DAY_APPEND_LEFT: Calendar day -> queued append jobs still unacked.
   _DAY_INGEST_LEFT: Calendar day -> queued ingest jobs still unacked.
+  _DRIFT_SEEN: ``(kind, day, counter, store count)`` mismatches the last
+    ``correct_day_remainders`` pass found.
 """
 
 from __future__ import annotations
@@ -274,6 +276,7 @@ class AppendDayClaimLists:
 _DAY_REMAINDER_LOCK = threading.Lock()
 _DAY_APPEND_LEFT: dict[str, int] = {}
 _DAY_INGEST_LEFT: dict[str, int] = {}
+_DRIFT_SEEN: set[tuple[str, str, int, int]] = set()
 
 
 def note_day_remainder(kind: str, day: str, delta: int) -> None:
@@ -363,6 +366,81 @@ def remainder_day_for_identity(identity: str) -> str | None:
   return day.isoformat() if day is not None else None
 
 
+def _count_store_jobs_by_day(job_store: Any) -> dict[str, dict[str, int]]:
+  """
+  Count the store's queued plus in-flight ingest and append jobs per day.
+
+  Args:
+    job_store (Any): ``SyncTimedbJobStore``, or None.
+
+  Returns:
+    dict[str, dict[str, int]]: ``ingest`` and ``append`` -> day -> jobs.
+
+  Examples:
+    >>> _count_store_jobs_by_day(None)
+    {'ingest': {}, 'append': {}}
+  """
+  counts: dict[str, dict[str, int]] = {"ingest": {}, "append": {}}
+  if job_store is None:
+    return counts
+  inflight = getattr(job_store, "_inflight", None) or {}
+  queued = {
+    "ingest": list(job_store.ingest_identities() or []),
+    "append": list(job_store.list_slice("append", 0, -1) or []),
+  }
+  for kind, idents in queued.items():
+    for ident in set(idents) | set(inflight.get(kind) or {}):
+      day = remainder_day_for_identity(ident)
+      if day:
+        counts[kind][day] = counts[kind].get(day, 0) + 1
+  return counts
+
+
+def correct_day_remainders(job_store: Any) -> list[tuple[str, str, int, int]]:
+  """
+  Set day counters that stay wrong to the job store's own count.
+
+  A lost decrement keeps a day ``append_pending`` (never sealed), a lost
+  increment lets it seal early, and nothing else recounts until a restart. A
+  job moves between store and counter in two steps, so only a mismatch two
+  consecutive passes saw unchanged is corrected.
+
+  Args:
+    job_store (Any): ``SyncTimedbJobStore``, or None (nothing is corrected).
+
+  Returns:
+    list[tuple[str, str, int, int]]: ``(kind, day, was, now)`` corrected.
+
+  Examples:
+    >>> correct_day_remainders(None)
+    []
+  """
+  if job_store is None:
+    return []
+  live = _count_store_jobs_by_day(job_store)
+  fixed = []
+  with _DAY_REMAINDER_LOCK:
+    drift = {
+      (kind, day, bucket.get(day, 0), live[kind].get(day, 0))
+      for kind, bucket in (
+        ("append", _DAY_APPEND_LEFT),
+        ("ingest", _DAY_INGEST_LEFT),
+      )
+      for day in bucket.keys() | live[kind].keys()
+      if bucket.get(day, 0) != live[kind].get(day, 0)
+    }
+    for kind, day, was, now in sorted(drift & _DRIFT_SEEN):
+      bucket = _DAY_APPEND_LEFT if kind == "append" else _DAY_INGEST_LEFT
+      if now:
+        bucket[day] = now
+      else:
+        bucket.pop(day, None)
+      fixed.append((kind, day, was, now))
+    _DRIFT_SEEN.clear()
+    _DRIFT_SEEN.update(drift.difference(fixed))
+  return fixed
+
+
 def rebuild_day_remainders_from_job_store(job_store: Any) -> dict[str, int]:
   """
   Recount queued plus in-flight ingest and append jobs per day from the store.
@@ -382,25 +460,13 @@ def rebuild_day_remainders_from_job_store(job_store: Any) -> dict[str, int]:
     >>> rebuild_day_remainders_from_job_store(None)
     {'ingest': 0, 'append': 0}
   """
-  counts = {"ingest": 0, "append": 0}
+  counts = _count_store_jobs_by_day(job_store)
   with _DAY_REMAINDER_LOCK:
     _DAY_APPEND_LEFT.clear()
     _DAY_INGEST_LEFT.clear()
-  if job_store is None:
-    return counts
-  inflight = getattr(job_store, "_inflight", None) or {}
-  queued = {
-    "ingest": list(job_store.ingest_identities() or []),
-    "append": list(job_store.list_slice("append", 0, -1) or []),
-  }
-  for kind, idents in queued.items():
-    seen = set(idents) | set((inflight.get(kind) or {}).keys())
-    for ident in seen:
-      day = remainder_day_for_identity(ident)
-      if day:
-        note_day_remainder(kind, day, 1)
-        counts[kind] += 1
-  return counts
+    _DAY_APPEND_LEFT.update(counts["append"])
+    _DAY_INGEST_LEFT.update(counts["ingest"])
+  return {kind: sum(by_day.values()) for kind, by_day in counts.items()}
 
 
 def reset_day_remainder_for_tests() -> None:

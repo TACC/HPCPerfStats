@@ -2558,7 +2558,7 @@ def test_unreadable_zst_reseals_from_tar(tmp_path):
   assert classify_daily_tar_zst_reconcile(
     {"x": 1}, {}, zst_exists=True, zst_readable=False
   ) == ("seal_from_tar", "zst_unreadable_reseal")
-  assert (
+  assert isinstance(
     atomic_seal_tar_to_zst(
       tar_path,
       zst,
@@ -2566,8 +2566,8 @@ def test_unreadable_zst_reseals_from_tar(tmp_path):
       compress_level=3,
       keep_uncompressed_tar=True,
       log_fn=None,
-    )
-    is not None
+    ),
+    dict,
   )
   assert validate_sealed_daily_archive_for_raw_removal(zst, log_fn=None)[0]
   corrupt = [
@@ -2594,7 +2594,7 @@ def test_zstd_valid_zst_holding_a_truncated_tar_reseals_from_tar(tmp_path):
   subprocess.run(["zstd", "-q", "-f", "-o", zst, str(cut)], check=True)
   subprocess.run(["zstd", "-q", "-t", zst], check=True)
 
-  assert (
+  assert isinstance(
     atomic_seal_tar_to_zst(
       tar_path,
       zst,
@@ -2602,8 +2602,8 @@ def test_zstd_valid_zst_holding_a_truncated_tar_reseals_from_tar(tmp_path):
       compress_level=3,
       keep_uncompressed_tar=True,
       log_fn=None,
-    )
-    is not None
+    ),
+    dict,
   )
   assert validate_sealed_daily_archive_for_raw_removal(zst, log_fn=None)[0]
   corrupt = [
@@ -2633,7 +2633,7 @@ def test_transient_zst_probe_aborts_the_seal_before_compressing(
   )
   before = open(zst, "rb").read()
 
-  with pytest.raises(RuntimeError, match="transient"):
+  assert (
     atomic_seal_tar_to_zst(
       tar_path,
       zst,
@@ -2643,6 +2643,8 @@ def test_transient_zst_probe_aborts_the_seal_before_compressing(
       log_fn=None,
       skip_result=(False, None),
     )
+    == ah.SEAL_TRANSIENT_ZST
+  )
   assert compressed == []
   assert open(zst, "rb").read() == before
   assert not [p for p in os.listdir(tmp_path) if ".corrupt." in p]
@@ -2776,7 +2778,7 @@ def test_day_skip_tar_not_written_until_repaired(tmp_path):
 
 
 def test_reverify_cycles_bounded(tmp_path, monkeypatch):
-  """A7: repeated reopens without a passing parity surface as verify_failed."""
+  """A7: a spent re-verify budget is reset; with tar == zst the day goes on."""
   from hpcperfstats.dbload.lib import (
     sync_timedb_job_reconstruct as jr,
     sync_timedb_queue_orchestrator as qo,
@@ -2803,9 +2805,7 @@ def test_reverify_cycles_bounded(tmp_path, monkeypatch):
     archive_data_dir=str(tmp_path),
     log_fn=lambda *a, **k: None,
   )
-  assert outcome == "verify_failed"
-  with state._lock:
-    state._manifest["reverify_cycles"] = 0
+  assert outcome not in ("verify_failed", "reverify_exhausted")
   assert not state.reverify_exhausted()
 
 
@@ -3140,6 +3140,9 @@ def test_enospc_injection_append_seal_rebuild_salvage_no_loss(
 ):
   """A16: with no space, seal/rebuild/salvage change nothing on disk."""
   from hpcperfstats.dbload.lib import sync_timedb_archive_helpers as ah
+  from hpcperfstats.dbload.lib.sync_timedb_day_close_cooperation import (
+    DayCloseYieldError,
+  )
 
   day = datetime(2026, 10, 23)
   seg_a, seg_b = _two_segments(tmp_path, day)
@@ -3156,9 +3159,11 @@ def test_enospc_injection_append_seal_rebuild_salvage_no_loss(
     keep_uncompressed_tar=True,
     log_fn=None,
   ) == ah.SEAL_SPACE_DENIED and not os.path.exists(zst)
-  assert not ah.rebuild_daily_tar_member_union_in_place(
-    tar_path, zst, {get_tar_member_name(str(seg_a)): 1}, log_fn=None
-  )
+  with pytest.raises(DayCloseYieldError) as caught:
+    ah.rebuild_daily_tar_member_union_in_place(
+      tar_path, zst, {"h/not-in-the-tar": 1}, log_fn=None
+    )
+  assert caught.value.reason == "env:ENOSPC"
   assert open(tar_path, "rb").read() == intact
   _cut_inside(tar_path, get_tar_member_name(str(seg_b)))
   cut = open(tar_path, "rb").read()
@@ -4496,6 +4501,7 @@ def _idle_pass(tmp_path, monkeypatch):
   monkeypatch.setattr(
     qo, "_enqueue_day_closes_for_daily_dir", lambda *a, **k: 0
   )
+  monkeypatch.setattr(qo, "_correct_day_remainders", lambda *a: None)
   monkeypatch.setattr(qo, "_readmit_due_dead_letters", lambda *a, **k: 0)
   monkeypatch.setattr(
     qo, "_start_background_integrity_sweep", lambda *a: threading.Thread()

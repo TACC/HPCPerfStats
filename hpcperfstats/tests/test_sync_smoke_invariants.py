@@ -99,6 +99,7 @@ def test_skipped_sections_give_skipped_findings():
       "processes",
       "sealed_day_raw",
       "late_hold",
+      "stuck_days",
     )
   }
   findings = inv.check_invariants(facts)
@@ -133,9 +134,55 @@ def _fire_verified_raw_stuck(root):
   return {"prev": "same"}, "fail"
 
 
+def _recent_day(age_days):
+  import time
+
+  return time.strftime(
+    "%Y-%m-%d", time.localtime(NOW - (age_days + 1) * 86400.0)
+  )
+
+
 def _fire_tar_zst_dual(root):
-  touch(root / "daily" / "2026-01-01.tar")
+  day = _recent_day(2)
+  touch(root / "daily" / f"{day}.tar")
+  touch(root / "daily" / f"{day}.tar.zst")
   return {"prev": "same"}, "warn"
+
+
+def _fire_open_tar_age(root):
+  touch(root / "daily" / f"{_recent_day(8)}.tar")
+  return {}, "fail"
+
+
+def _fire_append_pending_age(root):
+  write_json(
+    root / "archive" / ".sync_timedb_queue_dead_letter.json",
+    {
+      "contract_version": 9,
+      "schema_version": 1,
+      "entries": [
+        {
+          "kind": "append",
+          "identity": f"/raw/h1/{int(NOW - 5 * 86400)}",
+          "reason": "env:EIO",
+          "recorded_at": NOW - 60,
+          "first_recorded_at": NOW - 50 * 3600,
+          "cycle": 1,
+          "terminal": False,
+          "space": False,
+        }
+      ],
+    },
+  )
+  return {}, "fail"
+
+
+def _fire_reverify_near_cap(root):
+  write_json(
+    root / "archive" / ".sync_timedb_day_raw_removal" / "2026-11-20.json",
+    {"version": 1, "phase": "verifying", "reverify_cycles": 45},
+  )
+  return {}, "warn"
 
 
 def _fire_append_journal_stale(root):
@@ -262,6 +309,9 @@ FIRE = {
   "MANIFEST-DONE-RAW": _fire_manifest_done_raw,
   "VERIFIED-RAW-STUCK": _fire_verified_raw_stuck,
   "TAR-ZST-DUAL": _fire_tar_zst_dual,
+  "OPEN-TAR-AGE": _fire_open_tar_age,
+  "APPEND-PENDING-AGE": _fire_append_pending_age,
+  "REVERIFY-NEAR-CAP": _fire_reverify_near_cap,
   "APPEND-JOURNAL-STALE": _fire_append_journal_stale,
   "SALVAGE-STALE": _fire_salvage_stale,
   "PENDING-NOT-BUSY": _fire_pending_not_busy,

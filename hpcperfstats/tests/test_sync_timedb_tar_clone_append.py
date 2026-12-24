@@ -400,14 +400,14 @@ def test_clone_capable(tmp_path):
 
 
 def test_transient_probe_errors_are_not_cached(tmp_path, monkeypatch):
-  """A full disk or fd exhaustion during the probe is not "cannot clone"."""
+  """A full disk keeps the clone route; neither error caches an answer."""
   tar = str(tmp_path / "2026-07-31.tar")
   logged = []
   monkeypatch.setattr(tca, "log_print", lambda m, **_k: logged.append(m))
   with mock.patch.object(
     tca.os, "pwrite", side_effect=OSError(errno.ENOSPC, "full")
   ):
-    assert tca.clone_capable(tar) is False
+    assert tca.clone_capable(tar) is True
   assert tca._CLONE_CAPABLE == {}
   with mock.patch.object(
     tca.os, "open", side_effect=OSError(errno.EMFILE, "fds")
