@@ -118,7 +118,7 @@ When your diff touches the trigger paths, make sure each listed `.claude/rules/m
 
 | Trigger | Read |
 | --- | --- |
-| User asks for a plan / `docs/plans/` / `.plans/` | `plan-creation-contract.md`, `plan-live-disk-sync.md`, `plan-template-enforcement.md`, `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` - live plans at `.plans/*.plan.md`; plan close requires `code-cleanup` (awesome-code-cleanup skill on the diff) before `post-implementation-review` |
+| User asks for a plan / `docs/plans/` / `.plans/` | `plan-creation-contract.md`, `plan-live-disk-sync.md`, `plan-template-enforcement.md`, `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` - live plans at `.plans/*.plan.md`; plan close requires `code-cleanup` (awesome-code-cleanup skill on the diff), then `git-hooks-pre-close` (commit and push hooks green), before `post-implementation-review` |
 | Pre-code planning | `implementation-review-workflow.md` |
 
 ### Authorized non-monitor edits

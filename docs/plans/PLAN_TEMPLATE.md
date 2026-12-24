@@ -354,7 +354,7 @@ A plan that also changes container code adds the container sections it needs fro
 
 ### Closing todos and operator discovery
 
-- Closing todos are `code-cleanup`, then `post-implementation-review` (last); the monitor tree has no `git-hooks-pre-close` todo.
+- Closing todos are the same as above: `code-cleanup`, then `git-hooks-pre-close`, then `post-implementation-review` (last); the commit and push hooks also check monitor files (the monitor C warning gate and the sentinel error-path lint in `.pre-commit-config.yaml`).
 - **Operator discovery** groups **Pending commands** by target (host monitor build, compute node, Compose service), one copy/paste block per target; the **Completed findings** table uses a `Target` column instead of `Service`.
 
 ### Problem and facts, Approach

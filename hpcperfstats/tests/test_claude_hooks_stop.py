@@ -898,3 +898,26 @@ def test_unlazy_scopes_lists_project_scopes(tmp_path):
   )
   assert res.returncode == 0, res.stderr
   assert str(tmp_path / ".unlazy" / "demo") in res.stdout
+
+
+PLAN_CLOSING_TODO_DOCS = (
+  "docs/plans/PLAN_TEMPLATE.md",
+  ".claude/rules/plan-creation-contract.md",
+  ".claude/rules/plan-template-enforcement.md",
+  ".claude/rules/plan-completion-gate.md",
+  ".claude/rules/monitor/plan-creation-contract.md",
+  ".claude/rules/monitor/plan-template-enforcement.md",
+  ".claude/rules/monitor/plan-completion-gate.md",
+)
+
+
+@pytest.mark.parametrize("rel", PLAN_CLOSING_TODO_DOCS)
+def test_plan_docs_closing_todos_match_plan_hook(rel):
+  """Every plan template and plan rule (container and monitor) lists the
+  closing todos the plan hook requires, in the hook's order, and none says
+  monitor plans skip `git-hooks-pre-close`."""
+  text = (CHECKOUT / rel).read_text(encoding="utf-8")
+  order = hook_plan_checks.PLAN_CLOSING_TODO_ORDER
+  ids = [i for i in hook_plan_checks.TODO_ID_RE.findall(text) if i in order]
+  assert tuple(ids[-len(order) :]) == order, f"{rel}: {ids}"
+  assert "no `git-hooks-pre-close`" not in text, rel

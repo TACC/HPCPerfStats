@@ -13,7 +13,7 @@ Hard gate: Do not mark the task, plan, or any todo done until:
 1. Code cleanup pass (step 1 below) ran the `awesome-code-cleanup` skill over the change's diff and the change's tests were re-run afterwards,
 2. Final code review (senior-engineer pass on the diff and affected workflows) finds no unfixed gaps,
 3. Structured chat self-review (step 3 below) is written in the same final turn, and
-4. When implementing a plan: plan YAML todos synced (`status: completed` for every finished step; see Plan YAML todo sync below), the `code-cleanup` todo is complete, and the `post-implementation-review` todo is complete.
+4. When implementing a plan: plan YAML todos synced (`status: completed` for every finished step; see Plan YAML todo sync below), the `code-cleanup` todo is complete, the `git-hooks-pre-close` todo is green, and the `post-implementation-review` todo is complete.
 
 See `plan-template-enforcement.md` for request phrasing and PLAN_TEMPLATE alignment.
 
@@ -94,18 +94,21 @@ If writing the chat sections surfaces a new gap, return to step 2, fix, re-test,
 
 ## Plan todos (mandatory closing items)
 
-Every implementation plan YAML must include these closing todos in this order (`code-cleanup` -> `post-implementation-review` last):
+Every implementation plan YAML must include these closing todos in this order (`code-cleanup` -> `git-hooks-pre-close` -> `post-implementation-review` last):
 
 ```yaml
 - id: code-cleanup
   content: "Run the awesome-code-cleanup skill on the plan's diff (touched hunks only, behavior-preserving; bug fixes stay in the root-cause block); re-run the change's tests"
+  status: pending
+- id: git-hooks-pre-close
+  content: "Run all commit-stage and push-stage git hooks green (pre-commit run --all-files; pre-commit run --hook-stage pre-push --all-files); fix failures before close"
   status: pending
 - id: post-implementation-review
   content: "Final senior code review (diff + workflow) clean; structured self-review in chat (why it works, edge cases, convention check)"
   status: pending
 ```
 
-Do not mark `code-cleanup` completed until close-sequence step 1 is done and the tests pass again. Do not mark `post-implementation-review` completed until close-sequence steps 1-3 above are done (or a narrow exception below applies).
+Do not mark `code-cleanup` completed until close-sequence step 1 is done and the tests pass again. `git-hooks-pre-close` runs the repo's `.pre-commit-config.yaml` hooks, which include monitor checks (the monitor C warning gate at commit and push, the sentinel error-path lint), from the checkout root `HPCPerfStats/`: `../.venv/bin/pre-commit run --all-files`, then `../.venv/bin/pre-commit run --hook-stage pre-push --all-files`; fix every failure at its cause and re-run until both are green before marking it completed. Running these existing hooks is not the "no git hooks" law of `monitor-valgrind-cpp-linter-gate.md`, which only keeps its Valgrind / clang-format / clang-tidy gate out of git hooks (run by its scripts, never installed as a hook). Do not mark `post-implementation-review` completed until close-sequence steps 1-3 above are done and `git-hooks-pre-close` is green (or a narrow exception below applies).
 
 ## Runtime logic changes
 
@@ -115,7 +118,7 @@ When behavior changes, also run `logic-change-checklist.md` mentally and confirm
 
 - Executed tests reported with pass/fail; blockers documented per `test-first-discipline.md`.
 - Run artifacts under `test_runs/`, not `docs/`, per the `monitor-test-runs-output-directory` skill.
-- When closing a plan that touched monitor C/tests/scripts: `run_valgrind_check.sh` and `run_cpp_linter.sh` per `monitor-valgrind-cpp-linter-gate.md` (additive to arch-scoped dual-verify; no git hooks).
+- When closing a plan that touched monitor C/tests/scripts: `run_valgrind_check.sh` and `run_cpp_linter.sh` per `monitor-valgrind-cpp-linter-gate.md` (additive to arch-scoped dual-verify; run by script, not installed as a git hook; separate from `git-hooks-pre-close`).
 - Plan frontmatter: all implementation todos `status: completed` (or explicit deferral documented) before reporting done.
 
 ## Narrow exceptions

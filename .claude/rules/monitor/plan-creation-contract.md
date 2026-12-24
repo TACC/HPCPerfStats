@@ -56,18 +56,21 @@ Retire or delete the scope when the plan closes (`unlazy-scope-lifecycle.md` in 
 
 ## Plan YAML todos (required shape)
 
-Include these closing todos (order fixed: `code-cleanup` -> `post-implementation-review` last; agent cannot skip):
+Include these closing todos (order fixed: `code-cleanup` -> `git-hooks-pre-close` -> `post-implementation-review` last; agent cannot skip):
 
 ```yaml
 - id: code-cleanup
   content: "Run the awesome-code-cleanup skill on the plan's diff (touched hunks only, behavior-preserving; bug fixes stay in the root-cause block); re-run the change's tests"
+  status: pending
+- id: git-hooks-pre-close
+  content: "Run all commit-stage and push-stage git hooks green (pre-commit run --all-files; pre-commit run --hook-stage pre-push --all-files); fix failures before close"
   status: pending
 - id: post-implementation-review
   content: "Final senior code review (diff + workflow) clean; structured self-review in chat (why it works, edge cases, convention check)"
   status: pending
 ```
 
-Copy the full todo block from `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` when authoring new plans. `code-cleanup` runs the `awesome-code-cleanup` skill per `plan-completion-gate.md` close-sequence step 1.
+Copy the full todo block from `HPCPerfStats/docs/plans/PLAN_TEMPLATE.md` when authoring new plans. `code-cleanup` runs the `awesome-code-cleanup` skill per `plan-completion-gate.md` close-sequence step 1. `git-hooks-pre-close` runs the repo's `.pre-commit-config.yaml` hooks from the checkout root `HPCPerfStats/` with `../.venv/bin/pre-commit` (`plan-completion-gate.md` -> *Plan todos*).
 
 ## Post-implementation review (completion bar section)
 
@@ -82,6 +85,7 @@ Per `plan-completion-gate.md` close-sequence step 3 and `implementation-review-w
 - [ ] **Edge cases** — ≥3 realistic failure modes named
 - [ ] **Convention check** — tests, triggered rules, layer wiring; senior review pass had no unfixed gaps
 - [ ] **Code cleanup pass** — `awesome-code-cleanup` skill ran on the diff, tests re-run (`code-cleanup`; `plan-completion-gate.md` close-sequence step 1)
+- [ ] **Git hooks** — commit-stage and push-stage hooks green from `HPCPerfStats/` (`git-hooks-pre-close`)
 - [ ] Regression tests for any fixed/discovered errors (`every-error-regression-test.md`)
 - [ ] Test run logged under `test_runs/` when tests executed (`monitor-test-runs-output-directory` skill)
 - [ ] Runtime logic: `logic-change-checklist.md` satisfied (if applicable)
@@ -98,6 +102,7 @@ A plan - and the work it describes - is not complete until:
 - the rules step is done (rule added/updated, or explicit no-rule rationale),
 - plan YAML todos are synced (`status: completed` per `plan-completion-gate.md` -> *Plan YAML todo sync*),
 - the code cleanup pass ran the `awesome-code-cleanup` skill on the plan's diff and the tests were re-run (`code-cleanup`),
+- all commit-stage and push-stage git hooks ran green from the checkout root (`git-hooks-pre-close`),
 - final code review (senior-engineer pass on diff and affected workflows) is done with no unfixed findings,
 - `post-implementation-review` todo is completed only after structured chat self-review is delivered,
 - conclusions trace to verified facts.
