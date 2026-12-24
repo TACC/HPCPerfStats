@@ -98,6 +98,18 @@ SIGNATURES: tuple[Signature, ...] = (
     " stage=wait_on_ingest",
   ),
   line(
+    "DAY-CLOSE-STALLED",
+    "error",
+    "day_close stage stalled",
+    _DAY_CLOSE,
+    regex=(
+      rf"day_close stage stalled\b.*?day={_DAY} stage=(?P<stage>\S+)"
+      r" idle_s=(?P<idle_s>\d+)"
+    ),
+    example="ERROR: day_close stage stalled day=2026-11-27 stage=seal"
+    " idle_s=1812 n=1 threads=day-close_0 stack=a.py:1:f",
+  ),
+  line(
     "STAGE-EXIT",
     "stage_exit",
     "queue_orchestrator day_close stage_exit day=",
@@ -358,7 +370,8 @@ SIGNATURES: tuple[Signature, ...] = (
     _DEAD_END,
     regex=(
       rf"^{BODY_FACET}ACTION_REQUIRED kind=(?P<action>dead_letter_terminal"
-      r"|reverify_exhausted|operator_restore_needed|legacy_gz_kept)\b"
+      r"|reverify_exhausted|operator_restore_needed|legacy_gz_kept"
+      r"|archive_data_loss_near|sealed_archive_full)\b"
     ),
     tiers=_T12,
     example="ACTION_REQUIRED kind=legacy_gz_kept ERROR legacy gz kept"
@@ -710,7 +723,17 @@ SIGNATURES: tuple[Signature, ...] = (
   *tokens("CENSUS", ("listend_floor", "hard_reserve"), _SUMMARY),
   *(
     replace(sig, modules=("hpcperfstats/dbload/lib/archive_space_budget.py",))
-    for sig in tokens("CENSUS", ("ledger", "restored_n"), _SUMMARY)
+    for sig in tokens(
+      "CENSUS", ("ledger", "restored_n", "never_removed"), _SUMMARY
+    )
+  ),
+  *(
+    replace(sig, modules=("hpcperfstats/dbload/lib/archive_space_forecast.py",))
+    for sig in tokens(
+      "CENSUS",
+      ("loss_eta_h", "node_spool_h", "reclaim_per_h", "sealed_full_days"),
+      _SUMMARY,
+    )
   ),
   *tokens(
     "STATUS",

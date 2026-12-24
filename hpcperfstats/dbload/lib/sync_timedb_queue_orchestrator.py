@@ -39,6 +39,11 @@ Attributes:
     gated ``sync_timedb_mem_telemetry`` census lines.
   APPEND_FILL_SKIP_BUDGET: Max impossible append claims (missing path /
     unresolved daily tar) ACK-dropped per fill tick before yielding.
+  JOB_IO_BEAT_MIN_BYTES: Bytes a day_close job must read or write in one
+    watcher interval to count as progress; polling loops read less.
+  _COPY_APPEND_DAY: The one day copying raw under pressure (append
+    coordinator only).
+  _DAY_CLOSE_STALLS_LOGGED: ``(thread ident, day, stage)`` of stalls logged.
   APPEND_RESTORE_SLOTS: Max in-flight append batches whose daily tar must
     be restored from its sealed copy (``restore_bytes_estimate > 0``).
   _APPEND_DAY_LISTS: Process-local calendar-day deques of claimed append
@@ -135,6 +140,7 @@ Attributes:
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import re
 import signal
@@ -167,6 +173,7 @@ from hpcperfstats.dbload.lib import (
   sync_timedb_worker_memory as worker_memory,
 )
 from hpcperfstats.dbload.lib.archive_compress import compressed_sibling_paths
+from hpcperfstats.dbload.lib.archive_space_forecast import loss_alert_active
 from hpcperfstats.dbload.lib.daemon_last_exit import (
   LastExitRecorder,
   format_previous_exit_tokens,
@@ -195,9 +202,12 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   DEAD_LETTER_EXHAUSTED_QUARANTINE_REASON,
   EMPTY_TAR_MAX_BYTES,
   QUARANTINE_CODE_FAULT_REASONS,
+  SEAL_OUTPUT_FRACTION,
   _log_once_per_key,
+  _seal_stage_heartbeat,
   calendar_date_from_daily_tar_path,
   daily_tar_path_for_stats_path,
+  day_reclaim_order,
   drop_seal_slot_waiter,
   get_tar_member_name,
   live_seal_slot_waiter_count,
@@ -207,8 +217,10 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
   remove_orphan_salvage_tails_in_daily_dir,
   restore_restorable_quarantines,
   seal_guard_missing_members,
+  seal_slot_cap,
   seal_slot_census_token,
   seal_slot_reserved_for,
+  set_stalled_seal_slots,
   tar_seal_in_progress,
   try_claim_seal_slot,
 )
@@ -270,6 +282,7 @@ from hpcperfstats.dbload.lib.sync_timedb_stats_find import (
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   recover_all_interrupted_appends,
 )
+from hpcperfstats.lib.thread_stacks import log_thread_stacks
 
 DAY_CLOSE_THREAD_NAME_PREFIX = "day-close"
 CENSUS_LOG_INTERVAL_S = 60.0
@@ -288,6 +301,8 @@ INGEST_FILL_BLOCK_LOG_INTERVAL_S = 60.0
 APPEND_FILL_SKIP_BUDGET = 8
 # DE-44: parallel multi-TB sealed-day restores held every append writer.
 APPEND_RESTORE_SLOTS = 1
+JOB_IO_BEAT_MIN_BYTES = 1 << 20
+_DAY_CLOSE_STALLS_LOGGED: set[tuple[int, str, str]] = set()
 _APPEND_DAY_LISTS = AppendDayClaimLists()
 _TOTAL_INGESTED = 0
 _TOTAL_COMPLETED = 0
@@ -2072,9 +2087,12 @@ def _idle_reconstruct_pass(
   # A18: one sealed archive per pass gets a full integrity check, on its own
   # thread (a multi-TB check took 5.6 h inline; hpcperfstats01 2026-11-11).
   # run_once (force) waits so its pass is complete.
-  sweep = _start_background_integrity_sweep(tgz_archive_dir, log_fn)
-  if force:
-    sweep.join()
+  # None starts while samples are about to be lost: its reads would slow the
+  # seals that free space.
+  if not loss_alert_active(archive_dir):
+    sweep = _start_background_integrity_sweep(tgz_archive_dir, log_fn)
+    if force:
+      sweep.join()
   # Scratch files, staging dirs and sidecar write temps stranded by killed
   # writers are swept here.
   with contextlib.suppress(Exception):
@@ -3175,7 +3193,10 @@ def _seal_guard_outcome(
 
 
 def _stage_mark(
-  day_token: str, stage: str, log_fn: Callable[..., None] | None
+  day_token: str,
+  stage: str,
+  log_fn: Callable[..., None] | None,
+  detail: str = "",
 ) -> None:
   """
   Enter a day_close stage: record it for ``dc_stage``, log ``stage_enter``.
@@ -3187,6 +3208,7 @@ def _stage_mark(
     day_token (str): ``YYYY-MM-DD``.
     stage (str): A ``DAY_CLOSE_STAGES`` entry (anything else raises).
     log_fn (Callable[..., None] | None): Logger.
+    detail (str): Extra tokens for the log line, with a leading space.
 
   Returns:
     None
@@ -3199,7 +3221,8 @@ def _stage_mark(
   """
   live.stage_mark(day_token, stage)
   _log(
-    f"queue_orchestrator day_close stage_enter day={day_token} stage={stage}",
+    f"queue_orchestrator day_close stage_enter day={day_token} stage={stage}"
+    f"{detail}",
     log_fn=log_fn,
   )
 
@@ -3410,7 +3433,51 @@ def _day_close_migrate_legacy_gz(
   return "legacy_gz_fail"
 
 
+def _beats_on_job_io(job: Callable[..., str]) -> Callable[..., str]:
+  """
+  Wrap a day_close job so its reads and writes count as stage progress.
+
+  A stage can spend an hour in one listing or one scan of a sealed copy with
+  no loop of its own to beat; without this it would look hung.
+
+  Args:
+    job (Callable[..., str]): Day_close job taking the tar path first.
+
+  Returns:
+    Callable[..., str]: ``job`` run under ``_seal_stage_heartbeat``.
+
+  Examples:
+    >>> _beats_on_job_io(lambda tar: "complete")("/nonexistent/2099-01-01.tar")
+    'complete'
+  """
+
+  @functools.wraps(job)
+  def _job(tar_path: str, *args: Any, **kwargs: Any) -> str:
+    """
+    Run the job while a watcher beats its day on I/O.
+
+    Args:
+      tar_path (str): Day_close identity.
+      *args (Any): Other positional arguments of the job.
+      **kwargs (Any): Keyword arguments of the job.
+
+    Returns:
+      str: The job's outcome.
+
+    Examples:
+      >>> _beats_on_job_io(lambda tar: tar)("/nonexistent/2099-01-01.tar")
+      '/nonexistent/2099-01-01.tar'
+    """
+    with _seal_stage_heartbeat(
+      tar_path, f"{tar_path}.zst", min_growth=JOB_IO_BEAT_MIN_BYTES
+    ):
+      return job(tar_path, *args, **kwargs)
+
+  return _job
+
+
 @live.clears_day_close_stage
+@_beats_on_job_io
 def _run_day_close_job(
   identity: str,
   *,
@@ -3563,12 +3630,13 @@ def _run_day_close_job(
     quiet = log_fn or (lambda *a, **k: None)
     coord = _day_removal_coordinator(job_store, root, tgz_archive_dir, quiet)
 
-    def _stage_enter(name: str) -> None:
+    def _stage_enter(name: str, detail: str = "") -> None:
       """
       Log day-close stage_enter and track current stage name.
 
       Args:
         name (str): Stage label.
+        detail (str): Extra tokens for the log line, with a leading space.
 
       Returns:
         None
@@ -3580,7 +3648,7 @@ def _run_day_close_job(
       """
       nonlocal stage
       stage = name
-      _stage_mark(day_token, name, log_fn)
+      _stage_mark(day_token, name, log_fn, detail)
 
     def _stage_exit(name: str, *, result: str, reason: str = "") -> None:
       """
@@ -4077,7 +4145,14 @@ def _run_day_close_job(
       _stage_exit(
         "raw_delete_pre_seal", result="ok", reason=f"deleted={released}"
       )
-    _stage_enter("seal")
+    # Days that take a free seal slot before older ones say why; the smoke's
+    # slot-order check reads the token.
+    pressure = space.under_pressure(tgz_archive_dir)
+    unrestored, unsealed = day_reclaim_order(tar_path, pressure=pressure)
+    ahead = "" if unrestored else " ahead=restored"
+    if unrestored and pressure and not unsealed:
+      ahead = " ahead=sealed"
+    _stage_enter("seal", ahead)
     early = _seal_quiet_or_none()
     if early:
       return early
@@ -7050,6 +7125,7 @@ def get_total_completed_for_tests() -> int:
 # Default of ``_try_submit_pending_append_days(allowed_day=)``: select here.
 # None is a real answer ("appends wait"), so it cannot be the default.
 _SELECT_APPEND_DAY_HERE = object()
+_COPY_APPEND_DAY = {"day": ""}
 
 
 def _select_append_day(tgz_archive_dir: str) -> Any:
@@ -7062,6 +7138,8 @@ def _select_append_day(tgz_archive_dir: str) -> Any:
   restore its sealed copy or copy raw bytes waits, parked, until pressure
   ends (hpcperfstats01 2026-11-11: restores admitted one at a time still
   held ~1.7T of expanded sealed days on a 125T volume with 0.3T free).
+  One exception, for filesystems without reflinks: the oldest day whose
+  copies let it seal right after (``_copy_append_finishes_day``).
 
   Args:
     tgz_archive_dir (str): Daily archive directory.
@@ -7101,7 +7179,67 @@ def _select_append_day(tgz_archive_dir: str) -> Any:
 
   if not space.under_pressure(tgz_archive_dir):
     return space.ALL_DAYS
-  return frozenset(d for d in _APPEND_DAY_LISTS.day_keys() if _cannot_grow(d))
+  days = sorted(_APPEND_DAY_LISTS.day_keys())
+  allowed = {d for d in days if _cannot_grow(d)}
+  copying = _COPY_APPEND_DAY["day"]
+  # The chosen day keeps its turn while a batch of it is claimed or running.
+  if not copying or day_remainder(
+    jq.JOB_KIND_APPEND, copying
+  ) <= _APPEND_DAY_LISTS.peek_len(copying):
+    copying = next(
+      (
+        d
+        for d in days
+        if d not in allowed and _copy_append_finishes_day(d, tgz_archive_dir)
+      ),
+      "",
+    )
+    _COPY_APPEND_DAY["day"] = copying
+  return frozenset(allowed | {copying} & set(days))
+
+
+def _copy_append_finishes_day(day: str, tgz_archive_dir: str) -> bool:
+  """
+  Return True when copying ``day``'s parked raw lets it seal right after.
+
+  Without reflinks every append writes its raw bytes again, so parking them
+  all under pressure would leave no day able to finish and nothing to free
+  space. A day may copy when it is past the pressure seal age, every file it
+  still waits for is parked here, it needs no restore, and those bytes plus
+  its seal keep the hard reserve.
+
+  Args:
+    day (str): Calendar day ``YYYY-MM-DD``.
+    tgz_archive_dir (str): Daily archive directory.
+
+  Returns:
+    bool: Whether the day may run copy appends under pressure.
+
+  Examples:
+    >>> _copy_append_finishes_day("2999-01-01", "/d")
+    False
+  """
+  age_s = time.time() - jr.day_end_epoch(date.fromisoformat(day))
+  if age_s < cfg.get_sync_space_pressure_seal_min_age_days() * 86400.0:
+    return False
+  parked = _APPEND_DAY_LISTS.peek_len(day)
+  if (
+    not parked
+    or day_remainder(jq.JOB_KIND_INGEST, day) > 0
+    or day_remainder(jq.JOB_KIND_APPEND, day) > parked
+  ):
+    return False
+  sample = str(getattr(_APPEND_DAY_LISTS.peek_first(day), "identity", ""))
+  tar_path = daily_tar_path_for_stats_path(sample, tgz_archive_dir)
+  if not tar_path or space.restore_bytes_estimate(tar_path) > 0:
+    return False
+  raw = _APPEND_DAY_LISTS.batch_bytes(day, parked)
+  try:
+    tar_bytes = os.path.getsize(tar_path)
+  except OSError:  # none yet, or its day close dropped it
+    tar_bytes = 0
+  seal = (tar_bytes + raw) // SEAL_OUTPUT_FRACTION
+  return space.fits_hard_reserve(tar_path, raw + seal)
 
 
 def _append_batch_need(day: str, tar_path: str, take: int) -> int | None:
@@ -7941,35 +8079,38 @@ def _drain_append_ready(
   return done
 
 
-def _day_close_identity_sort_key(identity: str) -> tuple[bool, str]:
+def _day_close_identity_sort_key(
+  identity: str, *, pressure: bool = False
+) -> tuple[bool, bool, str]:
   """
   Restored-first, then calendar-day key for day_close LIST ordering.
 
-  A restored past-day tar (``archive_space_budget.tar_is_restored``: its
-  persisted marker, one read and one ``stat``) holds unshared bytes and
-  counts against ``RESTORED_TAR_CAP``,
-  so its day claims first; then oldest day first. Unknown or non-ISO
+  ``day_reclaim_order`` first (restored tars, then under space pressure days
+  that only need their tar dropped), then the oldest day. Both the bytes a day
+  frees and its seal time grow with the tar, so the space freed per hour
+  differs mostly by whether a seal has to run first. Unknown or non-ISO
   identities sort last so seal-quiet frozen days claim before malformed
   LIST entries.
 
   Args:
     identity (str): day_close job identity (tar path or day token).
+    pressure (bool): Whether space pressure holds.
 
   Returns:
-    tuple[bool, str]: ``(not restored, YYYY-MM-DD)``, the day being
-    ``9999-99-99`` when unresolved.
+    tuple[bool, bool, str]: ``(not restored, seal still to run,
+    YYYY-MM-DD)``, the day being ``9999-99-99`` when unresolved and the
+    second field always False without pressure.
 
   Examples:
     >>> _day_close_identity_sort_key("/d/2026-08-17.tar")
-    (True, '2026-08-17')
+    (True, False, '2026-08-17')
     >>> _day_close_identity_sort_key("not-a-day")
-    (True, '9999-99-99')
+    (True, False, '9999-99-99')
   """
   tok = progress.day_token_from_day_close_identity(identity) or ""
   if not (len(tok) == 10 and tok[4] == "-" and tok[7] == "-"):
     tok = "9999-99-99"
-  restored = identity.endswith(".tar") and budget.tar_is_restored(identity)
-  return (not restored, tok)
+  return (*day_reclaim_order(identity, pressure=pressure), tok)
 
 
 def _prioritize_day_close_list_oldest_first(client: Any) -> bool:
@@ -8004,7 +8145,10 @@ def _prioritize_day_close_list_oldest_first(client: Any) -> bool:
     return False
   if len(items) <= 1:
     return False
-  ordered = sorted(items, key=_day_close_identity_sort_key)
+  pressure = space.under_pressure()
+  ordered = sorted(
+    items, key=lambda i: _day_close_identity_sort_key(i, pressure=pressure)
+  )
   if ordered == items:
     return False
   try:
@@ -8023,6 +8167,7 @@ def _fill_day_close_slots(
   archive_data_dir: str,
   log_fn: Callable[..., None] | None = None,
   defer_tracker: JanitorDeferTracker | None = None,
+  stalled_n: int = 0,
 ) -> tuple[int, int]:
   """
   Pop day_close LIST jobs into the day_close thread pool.
@@ -8043,6 +8188,8 @@ def _fill_day_close_slots(
     archive_data_dir (str): Archive data root for day_raw_removal.
     log_fn (Callable[..., None] | None): Optional logger.
     defer_tracker (JanitorDeferTracker | None): Yield backoff tracker.
+    stalled_n (int): In-flight days whose stage stalled; up to
+      ``budget.DAY_CLOSE_STALL_EXTRA_SLOTS`` of them do not hold a slot.
 
   Returns:
     tuple[int, int]: ``(submitted, backoff_skips)``.
@@ -8086,6 +8233,9 @@ def _fill_day_close_slots(
   )
   _prioritize_day_close_list_oldest_first(client)
   cap = max(1, int(cfg.get_sync_day_close_max_inflight()))
+  if space.under_pressure(tgz_archive_dir):
+    cap = max(cap, seal_slot_cap())
+  cap += min(int(stalled_n), budget.DAY_CLOSE_STALL_EXTRA_SLOTS)
   submitted = 0
   backoff_skips = 0
   # Bound silent backoff reclaim so a full LIST of backoffed days cannot
@@ -8139,6 +8289,44 @@ def _fill_day_close_slots(
     _DAY_CLOSE_CLAIMED_AT[claim.identity] = time.monotonic()
     submitted += 1
   return submitted, backoff_skips
+
+
+def _release_stalled_day_close_slots(
+  inflight: dict[str, Future],
+) -> int:
+  """
+  Stop counting the slots of day_close jobs whose stage stopped advancing.
+
+  A stalled stage (``live.stalled_stages``: no heartbeat, not a clock on
+  its total time) keeps running and keeps its locks; its seal slot and its
+  place under the day_close cap open for the next day, so one hung day does
+  not stop the space the others free. When it advances again both count
+  again. Each stall logs the worker's stack once.
+
+  Args:
+    inflight (dict[str, Future]): Identity -> future of running jobs.
+
+  Returns:
+    int: Stalled jobs in flight.
+
+  Examples:
+    >>> _release_stalled_day_close_slots({})
+    0
+  """
+  by_day = {progress.day_token_from_day_close_identity(i): i for i in inflight}
+  stalled = [s for s in live.stalled_stages() if s[1] in by_day]
+  _DAY_CLOSE_STALLS_LOGGED.intersection_update(s[:3] for s in stalled)
+  set_stalled_seal_slots(by_day[day] for _ident, day, _stage, _s in stalled)
+  for ident, day, stage, idle_s in stalled:
+    if (ident, day, stage) in _DAY_CLOSE_STALLS_LOGGED:
+      continue
+    _DAY_CLOSE_STALLS_LOGGED.add((ident, day, stage))
+    log_thread_stacks(
+      "ERROR: day_close stage stalled",
+      f"day={day} stage={stage} idle_s={idle_s}",
+      lambda t, ident=ident: t.ident == ident,
+    )
+  return len(stalled)
 
 
 def _remove_terminal_day_close_dead_letter(
@@ -9306,6 +9494,7 @@ def _day_close_coordinator_loop(
           tgz_archive_dir=tgz_archive_dir,
           archive_data_dir=directory,
           log_fn=log_fn,
+          stalled_n=_release_stalled_day_close_slots(day_inflight),
         )
         did += submitted + backoff_skips
         if backoff_skips and not submitted:
@@ -10125,7 +10314,9 @@ def run_sync_timedb_queue_orchestrator(
     busy_lock = threading.Lock()
     run_once_exit = threading.Event()
     day_executor = ThreadPoolExecutor(
-      max_workers=day_close_workers,
+      max_workers=budget.day_close_thread_max(
+        day_close_workers, cfg.get_archive_seal_parallel_workers()
+      ),
       thread_name_prefix=DAY_CLOSE_THREAD_NAME_PREFIX,
     )
     threads: list[tuple[str, threading.Thread]] = []

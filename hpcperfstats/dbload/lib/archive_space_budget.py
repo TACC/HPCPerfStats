@@ -65,6 +65,10 @@ Attributes:
   BROKER_LIMIT_FACTOR: RabbitMQ disk limit as a multiple of the line.
   BROKER_MIN_INFLOW_DAYS: The broker limit is at least this many days of
     inflow.
+  SEAL_BROKER_GROWTH_DAYS: Days of inflow the broker may buffer while one
+    seal runs (seal admission counts them as used).
+  DAY_CLOSE_STALL_EXTRA_SLOTS: Most day_close places opened for stalled days.
+  SEAL_SLOTS_PRESSURE_MAX: Most seal slots space pressure opens.
   TIER_STEP_FRACTION: Minimum gap between two tiers, as a fraction of the
     filesystem size.
   TIER_MIN_STEP_BYTES: Minimum gap between two tiers in bytes.
@@ -119,6 +123,9 @@ LISTEND_RESUME_FACTOR = 0.7
 LISTEND_RESUME_INFLOW_DAYS = 0.5
 BROKER_LIMIT_FACTOR = 0.2
 BROKER_MIN_INFLOW_DAYS = 0.25
+SEAL_BROKER_GROWTH_DAYS = 0.25
+SEAL_SLOTS_PRESSURE_MAX = 6
+DAY_CLOSE_STALL_EXTRA_SLOTS = 2
 TIER_STEP_FRACTION = 0.002
 TIER_MIN_STEP_BYTES = 1 << 30
 DAY_S = 86400.0
@@ -572,6 +579,64 @@ def tiers(path: str) -> Tiers | None:
     int(cfg.get_sync_archive_min_free_bytes()),
     reclaim_headroom=headroom,
   )
+
+
+def day_close_thread_max(day_close: int, seal: int) -> int:
+  """
+  Return the most day_close jobs that can run at once.
+
+  Space pressure raises the day_close cap to the seal slots it opens, and
+  stalled days open ``DAY_CLOSE_STALL_EXTRA_SLOTS`` more places.
+
+  Args:
+    day_close (int): ``sync_day_close_max_inflight``.
+    seal (int): ``archive_seal_parallel_workers``.
+
+  Returns:
+    int: Thread pool size, and the day_close share of the PostgreSQL budget.
+
+  Examples:
+    >>> day_close_thread_max(8, 2)
+    10
+  """
+  most = max(int(day_close), int(seal), SEAL_SLOTS_PRESSURE_MAX)
+  return most + DAY_CLOSE_STALL_EXTRA_SLOTS
+
+
+def broker_growth_bytes(path: str, free: int) -> int:
+  """
+  Return the bytes the broker may still write while a seal runs.
+
+  A broker on the archive filesystem buffers what listend does not consume
+  and stops only at its disk limit, so a seal admitted on today's free bytes
+  can run out. The growth is ``SEAL_BROKER_GROWTH_DAYS`` of inflow, never
+  past the broker limit: the largest seal always fits below that limit
+  (reclaim headroom), so this never refuses the only running seal.
+
+  Args:
+    path (str): File on the archive filesystem.
+    free (int): Its free bytes now, net of reservations: a hung seal that
+      still holds one must not refuse every other seal.
+
+  Returns:
+    int: Bytes; 0 when the broker is on another filesystem, its data cannot
+    be seen or inflow is not measured.
+
+  Examples:
+    >>> broker_growth_bytes("/nonexistent-dir/x", 10)
+    0
+  """
+  t = tiers(path)
+  if t is None or not t.inflow_per_day or t.broker_limit <= 0:
+    return 0
+  try:
+    device = os.stat(_measured_target(path) or path).st_dev
+    if _device(BROKER_DATA_DIR) != device:
+      return 0
+  except OSError:
+    return 0
+  growth = round(SEAL_BROKER_GROWTH_DAYS * t.inflow_per_day)
+  return min(growth, max(0, int(free) - t.broker_limit))
 
 
 def listend_should_pause(path: str, paused: bool) -> bool:

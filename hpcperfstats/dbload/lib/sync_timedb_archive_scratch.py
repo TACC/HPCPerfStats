@@ -70,6 +70,7 @@ from hpcperfstats.dbload.lib.sync_timedb_archive_members_coord import (
 from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   effective_remediation_mode,
 )
+from hpcperfstats.dbload.lib.sync_timedb_space_pressure import under_pressure
 from hpcperfstats.dbload.lib.sync_timedb_tar_clone_append import (
   recover_interrupted_append,
 )
@@ -213,8 +214,9 @@ def sweep_dead_archive_scratch(
   ``SCRATCH_NAME_RE`` file needs no idle age, only the day guards and
   locks: seals killed by the restart left fresh ``.zst.tmp`` files
   (hpcperfstats01 2026-11-11: 219 GB on a full volume). Day-less temps keep
-  the idle age either way. ``sync_dead_end_remediation_mode = report`` only
-  logs what would go.
+  the idle age either way. A resumable restore partial survives the boot sweep
+  except under space pressure, when no restore may run.
+  ``sync_dead_end_remediation_mode = report`` only logs what would go.
 
   Args:
     daily_dir (str): Daily archive directory.
@@ -259,7 +261,14 @@ def sweep_dead_archive_scratch(
         continue
       # A restart resumes a partial whose sidecar matches the sealed source.
       zst = os.path.join(directory, f"{day}.tar.zst")
-      if boot and name.endswith(".decomp.tmp") and resume_offset(path, zst):
+      # Under space pressure no restore may run, so the partial only holds the
+      # space a seal needs; its sealed source stays.
+      if (
+        boot
+        and name.endswith(".decomp.tmp")
+        and resume_offset(path, zst)
+        and not under_pressure(daily_dir)
+      ):
         continue
       # At boot nothing of ours can own a day's scratch; its locks still do.
       idle_s = (

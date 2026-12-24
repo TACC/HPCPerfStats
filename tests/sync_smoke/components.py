@@ -43,6 +43,10 @@ Attributes:
   SPACE_NO_SEAL_FAIL_S (float): A window this long under space pressure
     throughout with no ``stage=seal result=ok`` fails (seals are what give
     the space back).
+  SPACE_LOSS_FAIL_H (float): Census ``loss_eta_h`` below this fails (mirror
+    of ``archive_space_forecast.LOSS_ALERT_S``).
+  SPACE_SEALED_FULL_WARN_DAYS (float): Census ``sealed_full_days`` below
+    this warns (mirror of ``archive_space_forecast.SEALED_ALERT_DAYS``).
   RATE_MEAN_MIN_FILES (int): ``ingest file`` lines a window needs before
     ``rates`` carries per-file mean seconds.
   DB_SKIP_KINDS (tuple[str, ...]): ``db_skip=`` values counted one by one
@@ -114,6 +118,8 @@ PERSIST_STALL_S = 120.0
 INTEGRITY_UNCHECKED_WAIT_WARN_S = 86400.0
 COMPLETED_WINDOW = 5
 SPACE_NO_SEAL_FAIL_S = 21600.0
+SPACE_LOSS_FAIL_H = 24.0
+SPACE_SEALED_FULL_WARN_DAYS = 30.0
 RATE_MEAN_MIN_FILES = 20
 DB_SKIP_KINDS = ("no", "head_tail", "tail_window", "full_scan")
 STATUS_INTERVAL_S = 600.0
@@ -293,7 +299,12 @@ REGISTRY: tuple[Component, ...] = (
   _role(
     "archive-seal",
     _STUCK,
-    (*_STUCK, "SYNC-STALL-PROGRESS", "SYNC-STALL-SEAL-SLOT-ORDER"),
+    (
+      *_STUCK,
+      "SYNC-DAY-CLOSE-STALLED",
+      "SYNC-STALL-PROGRESS",
+      "SYNC-STALL-SEAL-SLOT-ORDER",
+    ),
     (ERR, "SYNC-INVARIANT-TAR-ZST-DUAL"),
     fail=(r"Seal failed",),
   ),
@@ -476,7 +487,7 @@ REGISTRY: tuple[Component, ...] = (
     "subsystem",
     ("SYNC-T2-ADVANCE",),
     ("SYNC-STALL-RSS-HOLD", "SYNC-SPACE-PRESSURE"),
-    ("SYNC-SPACE-LEDGER", ERR),
+    ("SYNC-SPACE-LEDGER", "SYNC-SPACE-FORECAST", ERR),
     log_patterns=(
       r"archive_space_admit deny",
       r"space_pressure deny",

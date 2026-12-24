@@ -458,6 +458,25 @@ def read_alert(
   return read_sidecar(archive_dir, SPACE_ALERT_SIDECAR, ALERT_STALE_S, now)
 
 
+def loss_alert_active(archive_dir: str, *, now: float | None = None) -> bool:
+  """
+  Return True while the last forecast says samples are about to be lost.
+
+  Args:
+    archive_dir (str): Raw archive directory.
+    now (float | None): Unix time (injectable for tests).
+
+  Returns:
+    bool: Whether a fresh forecast holds ``archive_data_loss_near``.
+
+  Examples:
+    >>> loss_alert_active("/nonexistent")
+    False
+  """
+  alert = read_alert(archive_dir, now=now) or {}
+  return ARCHIVE_SPACE_ALERT_KINDS[0] in (alert.get("alerts") or ())
+
+
 def reset_for_tests() -> None:
   """
   Clear the free-space samples and the alert log clock.

@@ -179,7 +179,8 @@ def test_missing_archive_dir_is_not_measured_on_a_parent(monkeypatch, tmp_path):
 def test_fill_under_pressure_claims_then_submits_every_clone_day(
   monkeypatch, tmp_path
 ):
-  """End to end through _fill_append_slots: copying days wait, clones go."""
+  """End to end through _fill_append_slots: of the copying days only the oldest
+  goes, every clone day goes."""
   from hpcperfstats.dbload.lib.sync_timedb_append_day_lists import (
     note_day_remainder,
   )
@@ -216,10 +217,11 @@ def test_fill_under_pressure_claims_then_submits_every_clone_day(
   }
   qo._fill_append_slots(client, inflight={}, **kwargs)
   qo._fill_append_slots(client, inflight={}, **kwargs)
-  assert submitted == []  # copying site: nothing may grow the disk
+  assert submitted == ["2026-09-01.tar"]  # copying site: one day finishes
+  submitted.clear()
   monkeypatch.setattr(qo.tca, "clone_capable", lambda *_a, **_k: True)
   qo._fill_append_slots(client, inflight={}, **kwargs)
-  assert sorted(submitted) == ["2026-09-01.tar", "2026-09-02.tar"]
+  assert submitted == ["2026-09-02.tar"]
 
 
 def test_hard_reserve_check_leaves_room_for_the_reseal(monkeypatch):
@@ -526,12 +528,13 @@ def test_append_restore_parked_at_the_restored_tar_cap(monkeypatch, tmp_path):
   assert got == ["2026-09-03.tar"]
 
 
-def test_submit_under_pressure_feeds_no_copying_day(monkeypatch, tmp_path):
+def test_submit_under_pressure_feeds_only_the_oldest_copying_day(
+  monkeypatch, tmp_path
+):
   got = _submit(
     monkeypatch, tmp_path, ["2026-09-02", "2026-09-01"], free=TIB // 2
   )
-  assert got == []
-  assert qo._APPEND_DAY_LISTS.peek_len("2026-09-01") == 1
+  assert got == ["2026-09-01.tar"]
   assert qo._APPEND_DAY_LISTS.peek_len("2026-09-02") == 1
 
 
@@ -763,7 +766,8 @@ def test_pressure_refuses_every_append_restore(monkeypatch, tmp_path):
 def test_pressure_selects_only_clone_appends_to_existing_tars(
   monkeypatch, tmp_path
 ):
-  """Restore and copying days never get a slot under pressure."""
+  """Restore days never get a slot under pressure; of the copying days only the
+  oldest that can seal right after does (user decision 2026-12-23)."""
   _set(monkeypatch, threshold=TIB, free=TIB // 2)
   monkeypatch.setattr(
     qo.tca, "clone_capable", lambda tar, raw: "09-01" in tar or "09-02" in tar
@@ -775,10 +779,13 @@ def test_pressure_selects_only_clone_appends_to_existing_tars(
       "2026-09-01": "open",  # clone into open tar: allowed
       "2026-09-02": "new",  # clone into a new tar: allowed
       "2026-09-03": "sealed",  # restore: refused
-      "2026-09-04": "open",  # copying site: refused
+      "2026-09-04": "open",  # copying site, oldest: may finish
+      "2026-09-05": "open",  # copying site, newer: waits
     },
   )
-  assert qo._select_append_day(daily) == frozenset({"2026-09-01", "2026-09-02"})
+  assert qo._select_append_day(daily) == frozenset(
+    {"2026-09-01", "2026-09-02", "2026-09-04"}
+  )
   reset_append_day_lists()
 
 

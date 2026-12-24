@@ -610,6 +610,64 @@ def test_space_ledger_fails_below_the_listend_floor_or_hard_reserve():
   assert sev(run(cid, make_ctx([ok]))) == {"n/a"}
 
 
+def test_space_ledger_reports_never_removed_bytes():
+  cid = "SYNC-SPACE-LEDGER"
+  led = census(30, ledger="zst:28.3T", restored_n=0, never_removed="1.2T")
+  ok = census(60, space="ok", free="20.0T", listend_floor="3.0T")
+  got = run(cid, make_ctx([led, ok]))
+  assert sev(got) == {"info"} and "never_removed=1.2T" in got[0].message
+
+
+def _forecast(t, loss, full):
+  return census(
+    t,
+    loss_eta_h=loss,
+    node_spool_h="48.0",
+    reclaim_per_h="0.1T",
+    sealed_full_days=full,
+  )
+
+
+def test_space_forecast_fails_before_samples_are_lost():
+  """hpcperfstats02 2026-12: the archive disk filled over days and no report
+  said when samples would be lost."""
+  cid = "SYNC-SPACE-FORECAST"
+  got = run(cid, make_ctx([_forecast(30, "9.5", "200")]))
+  assert sev(got) == {"fail"} and "10 h" in got[0].message
+  assert sev(run(cid, make_ctx([_forecast(30, "-", "12")]))) == {"warn"}
+  assert sev(run(cid, make_ctx([_forecast(30, "0.0", "12")]))) == {"fail"}
+  recovered = [_forecast(30, "9.5", "200"), _forecast(90, "-", "-")]
+  assert sev(run(cid, make_ctx(recovered))) == {"info"}
+  assert sev(run(cid, make_ctx([census(1)]))) == {"n/a"}
+
+
+def test_space_alert_lines_are_left_to_the_forecast_check():
+  alert = line(
+    20,
+    "reconstruct-coordinator",
+    "ERROR: ACTION_REQUIRED kind=sealed_archive_full archive space alert"
+    " free=9.0T loss_eta_h=- node_spool_h=48.0 reclaim_per_h=-"
+    " sealed_full_days=12",
+  )
+  ctx = make_ctx([_forecast(30, "-", "12"), alert])
+  assert sev(run("SYNC-OPERATOR-ACTION", ctx)) == {"info"}
+  assert sev(run("SYNC-SPACE-FORECAST", ctx)) == {"warn"}
+
+
+def test_day_close_stalled_stage_fails_once_per_day_and_stage():
+  cid = "SYNC-DAY-CLOSE-STALLED"
+  row = line(
+    20,
+    "day-close-coordinator",
+    "ERROR: day_close stage stalled day=2026-12-01 stage=seal idle_s=1812"
+    " n=1 threads=day-close_0 stack=zstd_cli.py:10:_run",
+  )
+  out = run(cid, make_ctx([boot(), row, row]))
+  assert sev(out) == {"fail"}
+  assert [f.id for f in out] == [f"{cid}-2026-12-01-SEAL"]
+  assert sev(run(cid, make_ctx([boot()]))) == {"info"}
+
+
 def test_reaped_growth():
   cid = "SYNC-REAPED-GROWTH"
   reap = line(
@@ -1112,6 +1170,14 @@ def test_stall_seal_slot_order():
   out = run(cid, make_ctx(overtaken))
   assert sev(out) == {"fail"}
   assert out[0].id == f"{cid}-{new}"
+  restored = [
+    boot(),
+    _busy(10, old),
+    _dc(20, f"stage_enter day={new} stage=seal ahead=restored"),
+    _dc(25, f"stage_exit day={new} stage=seal result=ok reason=x"),
+    _busy(400, old),
+  ]
+  assert sev(run(cid, make_ctx(restored))) == {"info"}
   in_order = [boot(), _busy(10, new), *_seal(20, old), _busy(400, new)]
   assert sev(run(cid, make_ctx(in_order))) == {"info"}
   deferred = [
@@ -1429,6 +1495,16 @@ def test_status_and_census_intervals_mirror_the_code():
 
   assert progress.PROGRESS_REPORT_INTERVAL_S == C.STATUS_INTERVAL_S
   assert qo.CENSUS_LOG_INTERVAL_S == C.CENSUS_INTERVAL_S
+
+
+def test_space_forecast_limits_and_alert_kinds_mirror_the_code():
+  from sync_smoke import tiers
+
+  from hpcperfstats.dbload.lib import archive_space_forecast as fc
+
+  assert fc.LOSS_ALERT_S == C.SPACE_LOSS_FAIL_H * 3600
+  assert fc.SEALED_ALERT_DAYS == C.SPACE_SEALED_FULL_WARN_DAYS
+  assert fc.ARCHIVE_SPACE_ALERT_KINDS == tiers.SPACE_ALERT_KINDS
 
 
 SEAL_GUARD = (

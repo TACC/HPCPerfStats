@@ -142,6 +142,7 @@ The seal, the post-delete reseal and every tar drop of a day with an open tar re
   An `archive_space_low_pct` that is not a number above 0 and at most 100 stops the daemon at startup (`validate_archive_space_settings`).
 - Freeze: under pressure nothing grows the disk but a seal and a reflink clone append that cannot grow the filesystem.
   - `_select_append_day` allows only parked days whose next batch is a clone append with no restore (the day's open `.tar` exists, or no archive yet, and `clone_capable`); a day that would restore its sealed copy or copy raw bytes stays parked (no requeue, no attempt bump).
+    One exception: the oldest parked day past `sync_space_pressure_seal_min_age_days` may copy when every file it still waits for is parked, it needs no restore, and those bytes plus its seal fit above the hard reserve, so it can seal right after (`_copy_append_finishes_day`). That day stays the only one while a batch of it is claimed or running (`_COPY_APPEND_DAY`).
   - `_append_batch_need` refuses any batch with a restore (`space_pressure deny op=append reason=space_pressure`).
   - `admit_restore` refuses `growth` and `finish` restores alike (day-close verify, open-tar repair, salvage) and returns the falsy `SPACE_DENIED`; `ensure_open_daily_tar_readable` and its salvage path turn that into a transient `env:ENOSPC` defer, never `repair_failed` or an `open_tar_gnu_tvf_failed` `day_skip`; `off` (append worker) is gated at dispatch.
   - `archive_space_admit` refuses every op but `seal` (`union_extract`, `tar_salvage`, `restore_corrupt_tar`, `repair_extract_recreate`, `dedupe`), and `ensure_open_daily_tar_readable` defers a corrupt open tar as `env:ENOSPC` before salvage, in-place repair or sealed restore (`space_pressure deny op=repair`).
@@ -206,10 +207,10 @@ Exit: `SYNC_TIMEDB_NEGATIVE_STATE_EXITS["append_restore_hold"]["restored_tar_cap
 - Marker: the restore owner (`_run_owned_restore` in `zstd_cli.py`) writes an intent marker `{daily_dir}/.sync_timedb_restored_tars/<day>.json` (`tar_ino` null) before the restore starts and refuses the restore when it cannot (`WARN: restore refused tar= reason=restored_marker_write`); a tar written after the intent marker counts as restored, and after its `os.replace` the owner records the tar's inode (`archive_space_budget.tag_restored_tar`). The corrupt-tar rebuild tags its `.rebuild.tmp`, whose inode the rename onto `<day>.tar` keeps; an older tar beside an intent marker is not tagged. Untagged open tars (reflink clone appends) never count.
 - Backfill: each idle reconstruct pass lists at most `BACKFILL_PER_PASS` untagged tars beside a `.tar.zst` (T1 `tvf`, each tar identity once per process) and tags those holding every member of the zst's valid sealed member map (`backfill_restored_tags`).
 - Set: `restored_tar_cap_reached` counts the tagged tars plus the days whose restore is underway (any restore temp `<day>.tar.decomp.tmp`, `.tar.rebuild.tmp`, `.tar.rebuild.tmp.decomp.tmp`, an intent marker younger than `INTENT_GRACE_S` with no tar, or the in-flight restore batches) in the daily directory, at or above the cap; `admit_restore` refuses `growth` and `finish` restores (`space_pressure deny op=restore reason=restored_tar_cap`, `SPACE_DENIED`, `env:ENOSPC`), and the append dispatch parks a restore batch (lease kept, no requeue, no attempt bump; census `restore_held=`).
-- Clear: a restored day reseals and drops its tar (the marker goes stale with the inode and is removed when read; an intent marker with no tar and no restore temp is removed after `INTENT_GRACE_S`); restored days claim day close first (`_day_close_identity_sort_key`).
+- Clear: a restored day reseals and drops its tar (the marker goes stale with the inode and is removed when read; an intent marker with no tar and no restore temp is removed after `INTENT_GRACE_S`); restored days claim day close first, and under space pressure days that already have a sealed copy next (`_day_close_identity_sort_key`).
 - Bound: every dispatch pass and every restore admission re-counts (one `scandir`); refused ingest and day-close restores take the existing `env:ENOSPC` bounds.
 - Terminal: the restored days seal and drop; a restored day that never stops receiving appends stays open until its seal-quiet window passes (or the space-pressure seal age).
-- Ledger: the census `ledger=` reports `restored` bytes as their own category with `restored_n=`, `restoring_n=` and `restored_reseal_max=` (the largest restored tar's seal admission estimate).
+- Ledger: the census `ledger=` reports `restored` bytes as their own category with `restored_n=`, `restoring_n=` and `restored_reseal_max=` (the largest restored tar's seal admission estimate). The headroom kept under the broker limit is the largest estimated seal of any daily tar (`largest_seal_need`).
 
 #### Restore resume
 
@@ -224,7 +225,7 @@ A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_off
 - Terminal: the source identity changes (the next restore discards the pair), or the day needs no restore and the idle sweep removes the pair once the partial is idle for `sync_archive_scratch_max_idle_hours`.
 - Space: `restore_bytes_estimate` subtracts a resumable partial's `durable_offset`, never below 1, so the batch still counts as a restore.
 - The corrupt-tar rebuild (`replace_corrupt_tar_from_compressed_backup`) restores into its own `<day>.tar.rebuild.tmp`, so it never removes a kept `<day>.tar.decomp.tmp`.
-- Rationale: hpcperfstats02 2026-12-14 lost 66 GB of a 1 MB/s restore to a restart, because the next restore and the boot sweep deleted the partial.
+- Rationale: hpcperfstats02 2026-12-14 lost 66 GB of a 1 MB/s restore to a restart, because the next restore and the boot sweep deleted the partial. Under space pressure the boot sweep still drops a resumable partial: no restore may run then, and its sealed copy stays.
 
 #### day_close seal quiet rule `deferred_quiet`
 
@@ -265,12 +266,12 @@ A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_off
 
 `_SEAL_SLOTS_HELD` (`try_claim_seal_slot` / `release_seal_slot`) is a negative, memory flag.
 
-- Set: the seal stage (or the post-delete reseal) finds all `archive_seal_parallel_workers` (default 2) process-wide seal slots held by other tars; the day returns `yielded` instead of starting another disk-bound seal or holding its day_close slot.
+- Set: the seal stage (or the post-delete reseal) finds all `archive_seal_parallel_workers` (default 2; under space pressure up to a quarter of the CPUs the process may use, at most `SEAL_SLOTS_PRESSURE_MAX`, never fewer than configured: `seal_slot_cap`) process-wide seal slots held by other tars; the day returns `yielded` instead of starting another disk-bound seal or holding its day_close slot.
   The `reconcile_merge` stage does the same before a DE-9 `zst_unreadable_reseal` or `missing_zst` seal: `reconcile_open_tar_with_sealed_zst` raises `DayCloseYieldError(reason=seal_slot_busy)` and the stage logs `stage_exit reconcile_merge result=yielded reason=seal_slot_busy`.
   The day-close tar drop (`remove_verified_uncompressed_daily_tars`) never seals (`allow_auto_seal=False`); a tar with no sealed copy waits for the post-delete reseal.
-- Clear: a slot is released in the `finally` around `seal_dirty_daily_archives` or the reconcile `atomic_seal_tar_to_zst`, success or failure.
+- Clear: a slot is released in the `finally` around `seal_dirty_daily_archives` or the reconcile `atomic_seal_tar_to_zst`, success or failure, or when the holder's stage stalls (no heartbeat for `STAGE_STALL_S`): `_release_stalled_day_close_slots` stops counting its seal slot and its day_close place (at most `DAY_CLOSE_STALL_EXTRA_SLOTS` places) and logs the stack once. The hung job keeps its locks and its space reservation, and counts again once it advances.
 - Order: a refused claim records its key in `_SEAL_SLOT_WAITERS` (day from the basename; the DL-3 prefix worker's `<zst>#dl3_prefix` key and the `migrate_legacy_gz` stage wait the same way).
-  A free slot goes only to the oldest live waiter, or to a claimant older than every waiter; a newer claim is refused and logs `seal_slot reserved_for=<DAY> refused=<KEY> waiters=<N>` once per reserved day.
+  A free slot goes only to the first live waiter, or to a claimant ordered before every waiter; the order is restored tars, then under space pressure days whose sealed copy is newer than their tar, then the oldest day (`day_reclaim_order`, the same key as the day_close LIST), because those days give space back soonest. A later claim is refused and logs `seal_slot reserved_for=<DAY> refused=<KEY> waiters=<N>` once per reserved day.
   The day_close fill claims the day a free slot is reserved for through its yield backoff (`seal_slot_reserved_for`), so the slot is idle at most one fill tick.
 - Waiter exit: the waiter's claim; the end of a day_close claim in which it was not refused (`drop_seal_slot_waiter` in `_drain_day_close_ready`: complete, error, dead letter, or a yield at another stage); its `.tar`, `.tar.gz` and `.tar.zst` all gone; a restart (memory only); never age.
 - Bound: yield backoff 30-300 s, no attempt bump.
@@ -282,7 +283,7 @@ A kept restore partial is a temp with a bounded life (`zstd_cli.py`: `resume_off
 
 A negative outcome of the seal stage, the post-delete reseal and the reconcile seal (DE-9 / `missing_zst`).
 
-- Set: `archive_space_admit(op="seal")` refuses the seal, so `atomic_seal_tar_to_zst` writes nothing and returns `SEAL_SPACE_DENIED` (`seal_dirty_daily_archives` reports it through `space_denied_out`, never as a failed seal).
+- Set: `archive_space_admit(op="seal")` refuses the seal (free space net of reservations and of the growth the broker can still take, `broker_growth_bytes`: `SEAL_BROKER_GROWTH_DAYS` of inflow, never cutting what is left below the broker limit), so `atomic_seal_tar_to_zst` writes nothing and returns `SEAL_SPACE_DENIED` (`seal_dirty_daily_archives` reports it through `space_denied_out`, never as a failed seal).
   The seal stage and the reseal log `stage_exit seal result=yielded reason=env:ENOSPC`; the reconcile seal raises `DayCloseYieldError(reason=env:ENOSPC)` (`stage_exit reconcile_merge result=yielded reason=env:ENOSPC`).
   The claim returns `yielded` before post-seal verify, raw delete and tar drop, and records no `sealed` progress.
 - Estimate: a first seal asks for `size(tar)` x the median zst/tar ratio of the site's own sealed member maps (`site_zst_tar_ratio`) x `SEAL_RATIO_MARGIN`, capped at `size(tar) // SEAL_OUTPUT_FRACTION` (the estimate while no map has a ratio) but never below `size(tar)` x the ratio; a reseal scales the existing `.tar.zst` by the tar's growth since that seal, `size(zst) * size(tar) / sealed bytes`, where the sealed bytes are the member byte sum of the zst's member map (`_seal_admission_need`); a zst with no member map falls back to the first-seal estimate.
@@ -812,11 +813,12 @@ The `queue_orchestrator census` line carries:
 - `last_ingested_backfill_day=YYYY-MM-DD`: the calendar day of the most recent backfill (non-hot) ingest ACK (`ingested` or `db_skip`), held in `_LAST_INGESTED_BACKFILL_DAY` and overwritten without a lock.
   Hot files do not set it (they would pin it to today), and it is absent until the first one.
 - `space=ok free=<B> pressure_below=<B>` or `space=pressure free=<B> resume_at=<2X>`, then `listend_floor=<B> hard_reserve=<B>` and `inflow_day=<B>` once inflow is measured (`sync_timedb_space_pressure.census_token`).
-- At most once per `LEDGER_INTERVAL_S`: `ledger=<CATEGORY>:<B>,... restored_n= restoring_n= restored_reseal_max=` (`archive_space_budget.ledger_token`: daily archive bytes by category from one `scandir`, the quarantine tree, the raw age buckets of the last `raw_stats_files_on_disk` walk, `shared` = category sum minus used bytes).
+- At most once per `LEDGER_INTERVAL_S`: `ledger=<CATEGORY>:<B>,... never_removed= restored_n= restoring_n= restored_reseal_max=` (`archive_space_budget.ledger_token`: daily archive bytes by category from one `scandir`, the quarantine tree, the raw age buckets of the last `raw_stats_files_on_disk` walk, `shared` = category sum minus used bytes).
+- With the ledger: `loss_eta_h= node_spool_h= reclaim_per_h= sealed_full_days=` (`archive_space_forecast.forecast_token`), published for the Admin Monitor in `.sync_timedb_space_alert.json`.
 - `parked_space=N` while any [space park](#space-parks) exists.
 - `raw_gate_held=N`: days whose seal or tar drop a live segment holds (see [raw gate](#day_close-raw-gate-reasonunarchived_raw--unarchived_raw_gate--unarchived_raw_check_failed)).
 
-The sealed integrity sweep runs on its own single-flight `integrity-sweep` daemon thread, so a multi-hour check never delays the census; a sweep error logs `WARN: sealed integrity sweep error`.
+The sealed integrity sweep runs on its own single-flight `integrity-sweep` daemon thread, so a multi-hour check never delays the census, and does not start while the forecast holds `archive_data_loss_near`; a sweep error logs `WARN: sealed integrity sweep error`.
 An inconclusive check (returned status `inconclusive`, logged `sealed integrity sweep inconclusive`) records no census row, and a `failed` row is checked again after `SEALED_INTEGRITY_FAILED_RECHECK_S`, so neither state is sticky (see [census sidecars](sync-timedb-stall-signatures.md#census-sidecars)).
 
 These surfaces hold no persistent negative flag: `listend.py` writes no day-close state (live marks only; a dead host's `current` is live only until it is idle for `live_segment_idle_s()`, then it is closed raw), and neither do `sync_timedb_codon_bridge`, `multiprocessing_pool_health`, the `sync_timedb_job_discover` capacity gates or the ingest-readiness negative cache (60 s TTL).

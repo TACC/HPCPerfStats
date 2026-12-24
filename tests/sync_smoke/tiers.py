@@ -32,6 +32,9 @@ Attributes:
   QUEUE_COMPONENTS (dict[str, str]): Drain queue to component.
   ACTION_SOURCES (dict[str, str]): Signature id of an E6 source line to its
     ``ACTION_REQUIRED kind``.
+  SPACE_ALERT_KINDS (tuple[str, ...]): ``ACTION_REQUIRED`` kinds that
+    ``SYNC-SPACE-FORECAST`` grades (mirror of
+    ``archive_space_forecast.ARCHIVE_SPACE_ALERT_KINDS``).
   HANDLED_ELSEWHERE (frozenset[str]): Signature ids whose lines other
     checks grade (kept out of ``SYNC-COMPONENT-ERROR``).
   DEAD_END_BAD_RE (re.Pattern[str]): Dead-end snapshot ERROR / report mode.
@@ -107,10 +110,12 @@ ACTION_SOURCES = {
   "SEALED-INTEGRITY-FAILED": "operator_restore_needed",
   "LEGACY-GZ-KEPT": "legacy_gz_kept",
 }
+SPACE_ALERT_KINDS = ("archive_data_loss_near", "sealed_archive_full")
 HANDLED_ELSEWHERE = frozenset(
   {
     "CODON-PARSE-FAILED",
     "ACTION-REQUIRED",
+    "DAY-CLOSE-STALLED",
     "SEAL-GUARD-MERGE",
     "SEAL-ZST-EXCEEDS-TAR",
     "TAR-KEY-COLLISION",
@@ -1207,7 +1212,7 @@ def check_operator_action(ctx: TierContext) -> list[Finding]:
           if sid != "SEALED-INTEGRITY-FAILED" or gd.get("action") == action:
             kind = action
           break
-    if kind is not None:
+    if kind is not None and kind not in SPACE_ALERT_KINDS:
       by_kind[kind].append(r)
   if not by_kind:
     return [finding(cid, "info", "no operator-action lines")]
@@ -2229,7 +2234,9 @@ def stall_seal_slot_order(ctx: TierContext) -> list[Finding]:
 
   A day refused ``seal_slot_busy`` waits for a slot; while it waits, a newer
   day must not take one (``try_claim_seal_slot`` grants the oldest waiter
-  first). Waiting runs from one refusal to the day's next refusal when no
+  first; a day that may go before older ones carries ``ahead=restored`` or
+  ``ahead=sealed`` on its ``seal`` ``stage_enter``).
+  Waiting runs from one refusal to the day's next refusal when no
   other ``stage_exit`` of that day and no ``boot_ready`` came between them
   (another exit or a restart ends the wait). A newer day takes a slot when
   its ``seal`` stage starts inside that span and exits ``ok`` (not
@@ -2261,7 +2268,9 @@ def stall_seal_slot_order(ctx: TierContext) -> list[Finding]:
   if not waits:
     return [finding(cid, "n/a", "no day waited on a seal slot")]
   enters = [
-    r for r in ctx.of_kind("stage_enter") if r.tokens.get("stage") == "seal"
+    r
+    for r in ctx.of_kind("stage_enter")
+    if r.tokens.get("stage") == "seal" and "ahead" not in r.tokens
   ]
   bad: list[Finding] = []
   for e in enters:
@@ -3068,8 +3077,10 @@ def check_space_ledger(ctx: TierContext) -> list[Finding]:
 
   Reads the newest census ``ledger=`` token (bytes per category: open
   tars, restored tars, sealed zst, temps, corrupt, quarantine, raw by age,
-  shared reflink extents; ``restored_n=``) and the newest ``space=`` tiers
-  (``free=``, ``listend_floor=``, ``hard_reserve=``).
+  the raw segments being written, syslog, the migration backup, the broker,
+  shared reflink extents and ``unexplained`` used bytes; ``restored_n=``;
+  ``never_removed=`` bytes that nothing deletes) and the newest ``space=``
+  tiers (``free=``, ``listend_floor=``, ``hard_reserve=``).
 
   Args:
     ctx (TierContext): Tier inputs.
@@ -3097,6 +3108,8 @@ def check_space_ledger(ctx: TierContext) -> list[Finding]:
   below = [k for k, v in floors.items() if None not in (free, v) and free < v]
   ledger = led.tokens["ledger"]
   restored = led.tokens.get("restored_n", "-")
+  if never := led.tokens.get("never_removed"):
+    ledger = f"{ledger} never_removed={never}"
   actual = {
     "free": tok.get("free"),
     **{k: tok.get(k) for k in floors},
@@ -3133,6 +3146,101 @@ def check_space_ledger(ctx: TierContext) -> list[Finding]:
     finding(
       cid, "info", f"free={tok.get('free')} restored_n={restored} {ledger}"
     )
+  ]
+
+
+def check_space_forecast(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SPACE-FORECAST``: the site is not heading for lost samples.
+
+  Reads the newest census ``loss_eta_h=`` (hours until samples are lost at
+  the measured rate, ``-`` when free space is not falling),
+  ``node_spool_h=``, ``reclaim_per_h=`` and ``sealed_full_days=``. The same
+  limits drive the hourly ``archive space alert`` lines
+  (``SPACE_ALERT_KINDS``), which ``SYNC-OPERATOR-ACTION`` leaves to this
+  check: the newest forecast says whether an alert still holds.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when ``loss_eta_h`` is below ``C.SPACE_LOSS_FAIL_H``;
+    warn when sealed days fill the disk within
+    ``C.SPACE_SEALED_FULL_WARN_DAYS``; info otherwise; n/a without a
+    forecast.
+
+  Examples:
+    >>> check_space_forecast(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SPACE-FORECAST"
+  row = next(
+    (r for r in reversed(ctx.census) if "loss_eta_h" in r.tokens), None
+  )
+  if row is None:
+    return [finding(cid, "n/a", "no census loss_eta_h= token yet")]
+  actual = {
+    k: row.tokens.get(k, "-")
+    for k in ("loss_eta_h", "node_spool_h", "reclaim_per_h", "sealed_full_days")
+  }
+  loss, full = (
+    None if actual[k] == "-" else float(actual[k])
+    for k in ("loss_eta_h", "sealed_full_days")
+  )
+  if loss is not None and loss < C.SPACE_LOSS_FAIL_H:
+    severity, summary = "fail", f"samples are lost in about {loss:.0f} h"
+  elif full is not None and full < C.SPACE_SEALED_FULL_WARN_DAYS:
+    severity, summary = "warn", f"sealed days fill the disk in {full:.0f} days"
+  else:
+    return [
+      finding(cid, "info", " ".join(f"{k}={v}" for k, v in actual.items()))
+    ]
+  return [
+    finding(
+      cid,
+      severity,
+      f"{summary} (node spool {actual['node_spool_h']} h, freed per hour"
+      f" {actual['reclaim_per_h']})",
+      expected=f"loss_eta_h at least {C.SPACE_LOSS_FAIL_H:.0f},"
+      f" sealed_full_days at least {C.SPACE_SEALED_FULL_WARN_DAYS:.0f}",
+      actual=actual,
+      evidence=[row],
+    )
+  ]
+
+
+def check_day_close_stalled(ctx: TierContext) -> list[Finding]:
+  """``SYNC-DAY-CLOSE-STALLED``: no day_close stage stopped advancing.
+
+  A stage with no heartbeat for ``STAGE_STALL_S`` logs ``ERROR: day_close
+  stage stalled`` with its stack once and opens its seal slot for the next
+  day; the hang itself still needs a fix.
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail per stalled day and stage, else one info.
+
+  Examples:
+    >>> check_day_close_stalled(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-DAY-CLOSE-STALLED"
+  rows = [r for r in ctx.records if "DAY-CLOSE-STALLED" in r.sig_ids]
+  if not rows:
+    return [finding(cid, "info", "no stalled day_close stage")]
+  seen: dict[str, Record] = {}
+  for r in rows:
+    m = SIG["DAY-CLOSE-STALLED"].pattern.search(r.message)
+    key = f"{m['day']}-{m['stage']}".upper().replace("_", "-")
+    seen.setdefault(key, r)
+  return [
+    finding(
+      f"{cid}-{key}",
+      "fail",
+      f"day_close stage stopped advancing: {key}; its slot opened for the"
+      " next day (the line holds its stack)",
+      evidence=[r],
+    )
+    for key, r in sorted(seen.items())
   ]
 
 
@@ -3239,6 +3347,8 @@ CHECKS: tuple[CheckSpec, ...] = (
       ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
       ("SYNC-SPACE-PRESSURE", TIERS, check_space_pressure),
       ("SYNC-SPACE-LEDGER", TIERS, check_space_ledger),
+      ("SYNC-SPACE-FORECAST", TIERS, check_space_forecast),
+      ("SYNC-DAY-CLOSE-STALLED", TIERS, check_day_close_stalled),
     )
   ),
   *(

@@ -605,3 +605,26 @@ def test_reconcile_seal_space_denial_yields_env_enospc(tmp_path, monkeypatch):
     "stage=reconcile_merge result=yielded reason=env:ENOSPC" in m for m in logs
   )
   assert not ah._SEAL_SLOTS_HELD
+
+
+@pytest.mark.parametrize(
+  ("restored", "sealed", "pressure", "token"),
+  [
+    (True, False, False, " ahead=restored"),
+    (False, True, True, " ahead=sealed"),
+    (False, True, False, ""),
+    (False, False, True, ""),
+  ],
+)
+def test_seal_stage_enter_says_why_a_day_goes_first(
+  tmp_path, monkeypatch, restored, sealed, pressure, token
+):
+  """``SYNC-STALL-SEAL-SLOT-ORDER`` reads this token off the real line."""
+  claim, _calls, logs = _seal_harness(tmp_path, monkeypatch)
+  monkeypatch.setattr(qo.budget, "tar_is_restored", lambda _p: restored)
+  monkeypatch.setattr(qo.space, "under_pressure", lambda path="": pressure)
+  if sealed:
+    (tmp_path / "daily" / "2020-01-10.tar.zst").write_bytes(b"z")
+  claim()
+  enters = [m for m in logs if "stage_enter" in m and "stage=seal" in m]
+  assert enters and enters[0].endswith(f"stage=seal{token}")

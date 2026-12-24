@@ -16,6 +16,7 @@ Every structure is guarded by its own lock: the pipeline runs free-threaded.
 
 Attributes:
   COORDINATORS: ``coord_idle_s`` keys in census order.
+  STAGE_STALL_S: A stage with no heartbeat for this long is stalled.
   _COORD_LOCK: Guards ``_COORD_BEAT``.
   _COORD_BEAT: Coordinator key -> monotonic time of its last loop iteration.
   _STAGE_LOCK: Guards ``_STAGES``.
@@ -34,6 +35,7 @@ from typing import Any
 from hpcperfstats.dbload.lib.sync_timedb_roles import DAY_CLOSE_STAGES
 
 COORDINATORS = ("ingest", "append", "day_close")
+STAGE_STALL_S = 1800.0
 
 _COORD_LOCK = threading.Lock()
 _COORD_BEAT: dict[str, float] = {}
@@ -140,6 +142,31 @@ def stage_heartbeat(day: str | None = None) -> None:
     for key, entry in _STAGES.items():
       if key == ident or (day is not None and entry[0] == day):
         entry[3] = now
+
+
+def stalled_stages(now: float | None = None) -> list[tuple[int, str, str, int]]:
+  """
+  Return the running day_close stages with no heartbeat for STAGE_STALL_S.
+
+  Args:
+    now (float | None): Monotonic now (tests inject).
+
+  Returns:
+    list[tuple[int, str, str, int]]: ``(worker thread ident, day, stage,
+    idle seconds)`` per stalled stage.
+
+  Examples:
+    >>> stalled_stages()
+    []
+  """
+  t = time.monotonic() if now is None else float(now)
+  with _STAGE_LOCK:
+    entries = [(ident, *entry) for ident, entry in _STAGES.items()]
+  return [
+    (ident, day, stage, int(t - beat))
+    for ident, day, stage, _entered, beat in entries
+    if t - beat >= STAGE_STALL_S
+  ]
 
 
 def stage_clear() -> None:

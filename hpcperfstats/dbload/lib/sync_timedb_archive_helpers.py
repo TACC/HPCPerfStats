@@ -89,10 +89,11 @@ Attributes:
     lock right now (in-process; see ``tar_sealing``).
   _SEALING_TARS_LOCK: Guards ``_SEALING_TARS``.
   _SEAL_SLOTS_HELD: Normalized daily ``.tar`` paths holding one of the
-    ``archive_seal_parallel_workers`` process-wide seal slots.
+    ``seal_slot_cap`` process-wide seal slots.
+  _SEAL_SLOTS_STALLED: Held slots whose stage stalled (not counted to the cap).
   _SEAL_SLOT_WAITERS: Seal slot keys refused while every slot was held, by
-    key: ``day`` (sort key), ``refused_at`` (monotonic time of the last
-    refusal) and ``logged_for`` (reserved day already logged for this key).
+    key: ``day``, ``order`` (sort key), ``refused_at`` (monotonic time of the
+    last refusal) and ``logged_for`` (reserved day already logged for this key).
   _SEAL_SLOT_KEY_DAY_RE: Leading ``YYYY-MM-DD`` of a seal slot key basename.
   _FNCTL_POPULATE_RETRY_DELAYS_S: Attribute.
   _INGEST_SKIPPED_CALENDAR_DAYS: Attribute.
@@ -131,12 +132,13 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, NamedTuple
 
 import hpcperfstats.dbload.lib.conf_parser as cfg
+from hpcperfstats.dbload.lib import archive_space_budget as asb
 from hpcperfstats.dbload.lib.archive_compress import (
   DAILY_ARCHIVE_ZST_SUFFIX,
   archive_member_maps_equivalent,
@@ -205,6 +207,7 @@ _SEALING_TARS: set[str] = set()
 _MEMBER_KEY_COLLISION_WARNED: set[str] = set()
 _SEALING_TARS_LOCK = threading.Lock()
 _SEAL_SLOTS_HELD: set[str] = set()
+_SEAL_SLOTS_STALLED: set[str] = set()
 _SEAL_SLOT_WAITERS: dict[str, dict[str, Any]] = {}
 _SEAL_SLOT_KEY_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -243,42 +246,85 @@ def tar_sealing(tar_path: str) -> Iterator[None]:
       _SEALING_TARS.discard(key)
 
 
-def _seal_slot_waiter_order(key: str) -> tuple[str, str]:
+def seal_slot_cap() -> int:
   """
-  Sort key of a seal slot waiter: its day, then its key for a stable order.
+  Return how many seals may run at once in the process.
 
-  Args:
-    key (str): Waiter key in ``_SEAL_SLOT_WAITERS``.
+  ``archive_seal_parallel_workers``; under space pressure, when only a
+  finished seal gives space back, a quarter of the usable CPUs up to
+  ``asb.SEAL_SLOTS_PRESSURE_MAX`` when that is more. Usable CPUs are the
+  configured cores within the process affinity (the container's cpuset).
 
   Returns:
-    tuple[str, str]: ``(day, key)``.
+    int: At least 1.
 
   Examples:
-    >>> _SEAL_SLOT_WAITERS["/d/2026-07-30.tar"] = {"day": "2026-07-30"}
-    >>> _seal_slot_waiter_order("/d/2026-07-30.tar")
-    ('2026-07-30', '/d/2026-07-30.tar')
-    >>> del _SEAL_SLOT_WAITERS["/d/2026-07-30.tar"]
+    >>> seal_slot_cap() >= 1
+    True
   """
-  return _SEAL_SLOT_WAITERS[key]["day"], key
+  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
+
+  configured = max(1, int(cfg.get_archive_seal_parallel_workers()))
+  if not sp.under_pressure():
+    return configured
+  cores = min(int(cfg.get_effective_cores()), os.process_cpu_count() or 1)
+  return max(configured, min(cores // 4, asb.SEAL_SLOTS_PRESSURE_MAX))
+
+
+def day_reclaim_order(tar_path: str, *, pressure: bool) -> tuple[bool, bool]:
+  """
+  Return how soon closing a day gives space back, soonest sorting first.
+
+  One key for the day_close LIST and the seal slots, so a day claimed first
+  is not refused for a day behind it. A restored tar holds unshared bytes and
+  counts against ``RESTORED_TAR_CAP``. Under space pressure a day already
+  sealed (its ``.tar.zst`` is newer than its tar) needs only a check before
+  its tar drops, while an unsealed one compresses first.
+
+  Args:
+    tar_path (str): Daily ``.tar`` path, or a DL-3 prefix slot key.
+    pressure (bool): Whether space pressure holds.
+
+  Returns:
+    tuple[bool, bool]: ``(not restored, seal still to run)``; the second is
+    False without pressure.
+
+  Examples:
+    >>> day_reclaim_order("/nonexistent/2026-07-30.tar", pressure=False)
+    (True, False)
+    >>> day_reclaim_order("/nonexistent/2026-07-30.tar", pressure=True)
+    (True, True)
+  """
+  unsealed = False
+  if pressure:
+    try:
+      zst_mtime = os.stat(f"{tar_path}.zst").st_mtime
+      unsealed = zst_mtime < os.stat(tar_path).st_mtime
+    except OSError:
+      unsealed = True
+  return not asb.tar_is_restored(tar_path), unsealed
 
 
 def _oldest_seal_slot_waiter_locked() -> str | None:
   """
-  Return the key of the oldest waiter whose archive is still on disk.
+  Return the key of the first waiter whose archive is still on disk.
 
   Caller holds ``_SEALING_TARS_LOCK``. A waiter whose files are all gone
   (no ``.tar``, ``.tar.gz`` or ``.tar.zst``; the part of a DL-3 prefix key
   before ``#``) is dropped here, so a day that will never seal cannot keep
-  a slot reserved. Ties on the day break by key.
+  a slot reserved. The order is the one recorded at its last refusal:
+  ``day_reclaim_order``, then day, then key.
 
   Returns:
-    str | None: Oldest live waiter key, or None when there is none.
+    str | None: First live waiter key, or None when there is none.
 
   Examples:
     >>> _oldest_seal_slot_waiter_locked() is None
     True
   """
-  for key in sorted(_SEAL_SLOT_WAITERS, key=_seal_slot_waiter_order):
+  for key in sorted(
+    _SEAL_SLOT_WAITERS, key=lambda k: _SEAL_SLOT_WAITERS[k]["order"]
+  ):
     if _seal_slot_waiter_on_disk(key):
       return key
     del _SEAL_SLOT_WAITERS[key]
@@ -330,7 +376,7 @@ def live_seal_slot_waiter_count() -> int:
 
 def try_claim_seal_slot(tar_path: str) -> bool:
   """
-  Take one of the ``archive_seal_parallel_workers`` process-wide seal slots.
+  Take one of the ``seal_slot_cap`` process-wide seal slots.
 
   Seals are disk-bound: on a saturated shared volume four multi-TB seals at
   ~50 MB/s each freed nothing for 6+ hours (hpcperfstats01 2026-11-02),
@@ -340,12 +386,13 @@ def try_claim_seal_slot(tar_path: str) -> bool:
   again (no second slot).
 
   A refused claim records the key as a waiter (day from the basename), and
-  a free slot goes only to the oldest live waiter, or to a claimant older
-  than every waiter, so a yielded day in its backoff cannot lose every
-  release to newer days (hpcperfstats02 2026-10-19, refused 46 times). A
-  newer claim refused for an older waiter logs one line per reserved day.
-  Waiters leave on a claim, on ``drop_seal_slot_waiter`` or when their
-  files are gone; never on age.
+  a free slot goes only to the first live waiter (``day_reclaim_order``,
+  then the oldest day), or to a claimant ordered before every waiter, so a
+  yielded day in its backoff cannot lose every release to newer days
+  (hpcperfstats02 2026-10-19, refused 46 times). A claim refused for a
+  waiter ahead of it logs one line per reserved day. Waiters leave on a
+  claim, on ``drop_seal_slot_waiter`` or when their files are gone; never
+  on age.
 
   Args:
     tar_path (str): Daily ``.tar`` path about to be sealed, or another slot
@@ -358,23 +405,30 @@ def try_claim_seal_slot(tar_path: str) -> bool:
     >>> try_claim_seal_slot("/d/2026-07-30.tar")  # doctest: +SKIP
     True
   """
+  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
+  from hpcperfstats.dbload.lib.sync_timedb_liveness import stage_heartbeat
+
   key = os.path.normpath(str(tar_path or ""))
   match = _SEAL_SLOT_KEY_DAY_RE.match(os.path.basename(key))
   day = match.group(0) if match else "9999-12-31"
-  cap = max(1, int(cfg.get_archive_seal_parallel_workers()))
+  cap = seal_slot_cap()
+  order = (*day_reclaim_order(key, pressure=sp.under_pressure()), day, key)
+  # The checks before a claim can be slow and silent; the claim is progress.
+  stage_heartbeat()
   with _SEALING_TARS_LOCK:
     if key in _SEAL_SLOTS_HELD:
       return True
-    free = len(_SEAL_SLOTS_HELD) < cap
+    free = len(_SEAL_SLOTS_HELD - _SEAL_SLOTS_STALLED) < cap
     oldest = _oldest_seal_slot_waiter_locked() if free else None
     reserved = None if oldest is None else _SEAL_SLOT_WAITERS[oldest]["day"]
     if free and (
-      oldest in (None, key) or (day, key) < _seal_slot_waiter_order(oldest)
+      oldest in (None, key) or order < _SEAL_SLOT_WAITERS[oldest]["order"]
     ):
       _SEAL_SLOTS_HELD.add(key)
       _SEAL_SLOT_WAITERS.pop(key, None)
       return True
     waiter = _SEAL_SLOT_WAITERS.setdefault(key, {"day": day, "logged_for": ""})
+    waiter["order"] = order
     waiter["refused_at"] = time.monotonic()
     log_reserved = free and waiter["logged_for"] != reserved
     if log_reserved:
@@ -403,7 +457,31 @@ def release_seal_slot(tar_path: str) -> None:
     >>> release_seal_slot("/d/2026-07-30.tar")
   """
   with _SEALING_TARS_LOCK:
-    _SEAL_SLOTS_HELD.discard(os.path.normpath(str(tar_path or "")))
+    key = os.path.normpath(str(tar_path or ""))
+    _SEAL_SLOTS_HELD.discard(key)
+    _SEAL_SLOTS_STALLED.discard(key)
+
+
+def set_stalled_seal_slots(tar_paths: Iterable[str]) -> None:
+  """
+  Set which held seal slots do not count towards the cap.
+
+  A stalled seal keeps its slot, so the next day can seal beside it; when it
+  advances again the next call counts it and new claims wait for the cap.
+
+  Args:
+    tar_paths (Iterable[str]): Daily ``.tar`` paths whose stage is stalled.
+
+  Returns:
+    None
+
+  Examples:
+    >>> set_stalled_seal_slots([])
+  """
+  keys = {os.path.normpath(p) for p in tar_paths}
+  with _SEALING_TARS_LOCK:
+    _SEAL_SLOTS_STALLED.clear()
+    _SEAL_SLOTS_STALLED.update(keys & _SEAL_SLOTS_HELD)
 
 
 def drop_seal_slot_waiter(
@@ -456,9 +534,12 @@ def seal_slot_reserved_for(tar_path: str) -> bool:
     False
   """
   key = os.path.normpath(str(tar_path or ""))
-  cap = max(1, int(cfg.get_archive_seal_parallel_workers()))
+  cap = seal_slot_cap()
   with _SEALING_TARS_LOCK:
-    if key not in _SEAL_SLOT_WAITERS or len(_SEAL_SLOTS_HELD) >= cap:
+    if (
+      key not in _SEAL_SLOT_WAITERS
+      or len(_SEAL_SLOTS_HELD - _SEAL_SLOTS_STALLED) >= cap
+    ):
       return False
     return _oldest_seal_slot_waiter_locked() == key
 
@@ -723,13 +804,14 @@ def archive_space_admit(
   archive filesystem keeps ``sync_archive_min_free_bytes`` free *after*
   ``bytes_needed`` and the bytes other admitted work still holds
   (``sync_timedb_space_pressure.reserved_bytes``, the ledger
-  ``fits_hard_reserve`` reads). Callers go through
-  ``archive_space_reserved``, which reserves the admitted bytes until the
-  operation ends. Under space pressure every op but ``seal`` is refused
+  ``fits_hard_reserve`` reads). A seal also counts what the broker may still
+  buffer on this filesystem as used (``broker_growth_bytes``). Callers go
+  through ``archive_space_reserved``, which reserves the admitted bytes until
+  the operation ends. Under space pressure every op but ``seal`` is refused
   outright: the seal is what gives space back. A denial is an environment
-  condition (``env:ENOSPC``): the caller defers, never fails, repairs, or
-  sets ``day_skip``. Space-releasing steps (raw delete against the sealed
-  copy, tar drop) never call this.
+  condition (``env:ENOSPC``): the caller defers, never fails, repairs, or sets
+  ``day_skip``. Space-releasing steps (raw delete against the sealed copy, tar
+  drop) never call this.
 
   Args:
     path (str): Path on the archive filesystem (the file being rewritten).
@@ -754,13 +836,14 @@ def archive_space_admit(
   free = free_bytes_for_path(path)
   reserve = int(cfg.get_sync_archive_min_free_bytes())
   held = sp.reserved_bytes()
-  if free - held - max(0, int(bytes_needed)) >= reserve:
+  broker = asb.broker_growth_bytes(path, free - held) if op == "seal" else 0
+  if free - held - broker - max(0, int(bytes_needed)) >= reserve:
     return True
   if log_fn:
     log_fn(
       f"WARNING: archive_space_admit deny op={op} path={path} "
       f"need={int(bytes_needed)} free={free} reserved={held} "
-      f"reserve={reserve} reason=env:ENOSPC",
+      f"broker_growth={broker} reserve={reserve} reason=env:ENOSPC",
       flush=True,
     )
   return False
@@ -11243,9 +11326,11 @@ def _get_archive_seal_worker_count(total_candidates: Any) -> Any:
 
 
 @contextlib.contextmanager
-def _seal_stage_heartbeat(tar_path: str, zst_path: str) -> Iterator[None]:
+def _seal_stage_heartbeat(
+  tar_path: str, zst_path: str, *, min_growth: int = 1
+) -> Iterator[None]:
   """
-  Beat the tar's day_close stage while this seal thread's I/O advances.
+  Beat the tar's day_close stage while this thread's I/O advances.
 
   The seal's long steps (the equivalence scan of the existing zst, the
   tar listings, ``zstd -t``, the blocking compress and the post-seal gz
@@ -11261,6 +11346,7 @@ def _seal_stage_heartbeat(tar_path: str, zst_path: str) -> Iterator[None]:
   Args:
     tar_path (str): Daily ``YYYY-MM-DD.tar`` being sealed on this thread.
     zst_path (str): Its ``.tar.zst``; the compress writes ``<zst_path>.tmp``.
+    min_growth (int): Bytes a counter must grow in one interval to count.
 
   Yields:
     None: While the seal runs; the watcher stops and joins on exit.
@@ -11326,7 +11412,7 @@ def _seal_stage_heartbeat(tar_path: str, zst_path: str) -> Iterator[None]:
     last = _counters()
     while not stop.wait(progress_io._PROGRESS_LOG_MIN_INTERVAL_S):
       cur = _counters()
-      if any(v > last.get(k, 0) for k, v in cur.items()):
+      if any(v - last.get(k, 0) >= min_growth for k, v in cur.items()):
         stage_heartbeat(day)
       last = cur
 

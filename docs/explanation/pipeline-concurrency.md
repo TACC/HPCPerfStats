@@ -31,7 +31,7 @@ Raising inner BLAS threads to the core count while the metrics pool is large ove
 The production coordinator is the in-process job-store queue orchestrator `run_sync_timedb_queue_orchestrator`.
 It holds an exclusive `archive_dir` flock and runs ingest, append and `day_close` jobs on sliding-window thread pools.
 Ingest uses `get_sync_ingest_pool_processes()` threads and archive append uses `get_sync_archive_pool_processes()`; concurrent daily-tar append slots track that pool size, one day per slot.
-The cold path (seal -> raw removal -> tar-drop) runs on `day_close` threads, at most `sync_day_close_max_inflight`.
+The cold path (seal -> raw removal -> tar-drop) runs on `day_close` threads, at most `sync_day_close_max_inflight`; under space pressure sync_timedb opens more seal slots by itself ([state machine](../reference/sync-timedb-state-machine.md#day_close-seal-reasonseal_slot_busy)).
 
 The orchestrator keeps at most `sync_ingest_pool_processes` ingest leases in flight and refills on completion, with reserved hot and catch-up slots.
 `ingest file path=` lines reflect completion order across parallel workers, so they may permute among simultaneous dispatches.
