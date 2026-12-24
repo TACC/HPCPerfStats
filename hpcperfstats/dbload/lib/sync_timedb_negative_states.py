@@ -10,6 +10,8 @@ substring, because message markers are how DE-17 slipped through.
 
 Attributes:
   ENVIRONMENT_ERRNOS: ``errno`` values that describe the host, not the file.
+  SPACE_ERRNOS: The full-filesystem subset of ``ENVIRONMENT_ERRNOS``; these
+    defer as ``env:ENOSPC`` where other errnos fail (``is_space_error``).
   ENVIRONMENT_STDERR_MARKERS: Lower-cased child-process stderr fragments that
     report the same errno family when only text is available (tar/zstd).
   ENVIRONMENT_EXCEPTION_NAMES: Exception class names treated as environment
@@ -55,6 +57,7 @@ ENVIRONMENT_ERRNOS = frozenset(
     errno.EDQUOT,
   }
 )
+SPACE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
 ENVIRONMENT_STDERR_MARKERS = (
   "resource temporarily unavailable",
   "cannot allocate memory",
@@ -117,6 +120,40 @@ def is_environment_error(exc: BaseException | None) -> bool:
     return True
   cause = exc.__cause__
   return cause is not None and cause is not exc and is_environment_error(cause)
+
+
+def is_space_error(exc: BaseException | None) -> bool:
+  """
+  Return True when ``exc`` or an exception it chains is a full filesystem.
+
+  Only ``SPACE_ERRNOS`` (ENOSPC, EDQUOT) count, not the whole
+  ``ENVIRONMENT_ERRNOS`` set: a full disk defers (``env:ENOSPC``, no attempt
+  bump) where EIO or EBUSY must still fail. The chain is walked the way a
+  traceback prints it (``__cause__``, else ``__context__`` unless suppressed
+  by ``raise ... from None``), so a wrapper raised while handling ENOSPC
+  counts too.
+
+  Args:
+    exc (BaseException | None): Exception to classify; None is not one.
+
+  Returns:
+    bool: True for a space errno anywhere in the chain.
+
+  Examples:
+    >>> is_space_error(OSError(28, "No space left on device"))
+    True
+    >>> is_space_error(OSError(5, "Input/output error"))
+    False
+  """
+  seen: set[int] = set()
+  while exc is not None and id(exc) not in seen:
+    if isinstance(exc, OSError) and exc.errno in SPACE_ERRNOS:
+      return True
+    seen.add(id(exc))
+    exc = exc.__cause__ or (
+      None if exc.__suppress_context__ else exc.__context__
+    )
+  return False
 
 
 def environment_error_tag(exc: BaseException) -> str:

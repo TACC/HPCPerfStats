@@ -3560,7 +3560,12 @@ def _patch_append_body(monkeypatch, st):
   [OSError(28, "No space left on device"), RuntimeError("tar append idle")],
 )
 def test_archive_stats_files_error_log_outcome_fail(monkeypatch, tmp_path, exc):
-  """A failed append returns False (never raises through the pool)."""
+  """A failed append never raises through the pool.
+
+  It returns False, except a full filesystem (ENOSPC), which is a space
+  soft requeue so the batch is not counted as failed (hpcperfstats02
+  2026-12-22).
+  """
   raw_file = tmp_path / "1000"
   raw_file.write_text("1709123456 job1 cn001\n")
   archive_key = str(tmp_path / "2024-03-01.tar.zst")
@@ -3576,7 +3581,11 @@ def test_archive_stats_files_error_log_outcome_fail(monkeypatch, tmp_path, exc):
   logs = []
   monkeypatch.setattr(st, "log_print", lambda msg, **_k: logs.append(str(msg)))
 
-  assert st.archive_stats_files((archive_key, [str(raw_file)])) is False
+  out = st.archive_stats_files((archive_key, [str(raw_file)]))
+  if isinstance(exc, OSError):
+    assert out is not False and out.soft_requeue and out.space_deferred
+  else:
+    assert out is False
   error = [line for line in logs if line.startswith("ERROR: tar append failed")]
   assert error and str(exc) in error[0]
   done = [line for line in logs if "archive_job_done" in line]

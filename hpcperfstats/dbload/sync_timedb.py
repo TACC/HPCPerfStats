@@ -212,6 +212,7 @@ from hpcperfstats.dbload.lib.sync_timedb_ingest_worker_diagnostics import (
   worker_registry_shows_member_match_wait,
   worker_registry_shows_recent_progress,
 )
+from hpcperfstats.dbload.lib.sync_timedb_negative_states import is_space_error
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
   EVENTMAPS_BY_TYPE,
   HOST_PROC_KEYS,
@@ -2423,6 +2424,34 @@ class ArchiveAppendOutcome:
       >>> __bool__()  # doctest: +SKIP
     """
     return self.ok
+
+
+def append_failure_result(exc: BaseException) -> ArchiveAppendOutcome | bool:
+  """
+  Return the append worker result for a failed append (``False`` or deferral).
+
+  A space errno (``is_space_error``: ENOSPC, EDQUOT) says nothing about the
+  batch's raw files, so it is a soft requeue with ``space_deferred`` (parked
+  under space pressure, else bounded by ``env_defer`` with an
+  ``env:ENOSPC`` reason), never a counted batch failure; the clone writer has
+  already rolled the tar back.
+
+  Args:
+    exc (BaseException): Exception the append (or the worker) raised.
+
+  Returns:
+    ArchiveAppendOutcome | bool: The deferral for a space errno, else
+    ``False`` (the batch failure ``_fail_append_batch`` counts per tar).
+
+  Examples:
+    >>> append_failure_result(OSError(28, "full")).space_deferred
+    True
+    >>> append_failure_result(OSError(5, "io"))
+    False
+  """
+  if not is_space_error(exc):
+    return False
+  return ArchiveAppendOutcome(ok=False, soft_requeue=True, space_deferred=True)
 
 
 def _archive_append_outcome_is_soft_requeue(result: Any) -> Any:
@@ -6151,7 +6180,7 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
         format_tar_append_failure_log(archive_tar_fname, exc, retry=False),
         flush=True,
       )
-      return False
+      return append_failure_result(exc)
 
     if stats_files_to_tar:
       after_append_size = (
@@ -6221,7 +6250,7 @@ def _archive_stats_files_body(archive_info: Any) -> Any:
               format_tar_append_failure_log(archive_tar_fname, exc, retry=True),
               flush=True,
             )
-            return False
+            return append_failure_result(exc)
           stats_files_to_tar = to_retry
         if not verify_tar_archive_readable(archive_tar_fname):
           log_print(

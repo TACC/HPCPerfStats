@@ -233,6 +233,7 @@ from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   effective_remediation_mode,
   environment_error_tag,
   is_environment_error,
+  is_space_error,
   negative_state_exit,
   snapshot_dead_end_sidecars,
 )
@@ -3173,7 +3174,7 @@ def _day_close_migrate_legacy_gz(
   except DayCloseYieldError as exc:
     return _yield(str(getattr(exc, "reason", "") or "yield_requested"))
   except (OSError, RuntimeError, ValueError) as exc:
-    outcome = ah.LegacyGzResult("fail", f"{type(exc).__name__}")
+    outcome = ah.LegacyGzResult("fail", ah.legacy_gz_fail_reason(exc))
   finally:
     _LEGACY_GZ_MIGRATE_ACTIVE.release()
   _LEGACY_GZ_NEGATIVE_CACHE.pop(tar_path, None)
@@ -3196,6 +3197,8 @@ def _day_close_migrate_legacy_gz(
     _LEGACY_GZ_COUNTS["kept"] += 1
     _log(f"{head} result=kept reason={outcome.reason}", log_fn=log_fn)
     return "legacy_gz_kept"
+  if outcome.reason == space.SPACE_DEFER_REASON:
+    return _yield(outcome.reason)  # a full disk takes no attempt bump
   _log(f"{head} result=fail reason={outcome.reason}", log_fn=log_fn)
   return "legacy_gz_fail"
 
@@ -3230,6 +3233,11 @@ def _run_day_close_job(
   Returns:
     str: Outcome token (``complete``, ``deferred_quiet``, ``incomplete_raw``,
     ``skipped``, ``verify_failed``, ``yielded``, ``raw_gate_check_failed``).
+
+  Raises:
+    Exception: Never escapes: a stage re-raises a space error
+      (``is_space_error``) to this job's own handler, which logs the stage
+      yield with ``reason=env:ENOSPC`` and returns ``yielded``.
 
   Examples:
     >>> _run_day_close_job(
@@ -3528,8 +3536,8 @@ def _run_day_close_job(
 
       Raises:
         Exception: Only ``SubprocessStopped`` (shutdown stopped the verify's
-          tar restore) is re-raised; the job handler turns it into
-          ``yielded`` (no attempt bump).
+          tar restore) and a space error (``is_space_error``) are re-raised;
+          the job handler turns them into ``yielded`` (no attempt bump).
 
       Examples:
         >>> # nested helper inside _run_day_close_job
@@ -3545,9 +3553,9 @@ def _run_day_close_job(
           )
         except TypeError:
           pre_seal_ok = coord.run_pre_seal_verify_sync(tar_path)
-      except SubprocessStopped:
-        raise
       except Exception as exc:
+        if isinstance(exc, SubprocessStopped) or is_space_error(exc):
+          raise
         _log(
           f"queue_orchestrator day_close pre_seal_verify fail day={day_token} err={type(exc).__name__}",
           log_fn=log_fn,
@@ -3788,6 +3796,8 @@ def _run_day_close_job(
           _stage_exit("reconcile_merge", result="yielded", reason=reason)
           return "yielded"
         except Exception as exc:
+          if is_space_error(exc):
+            raise  # the job handler yields env:ENOSPC for this stage
           _log(
             f"queue_orchestrator day_close reconcile fail day={day_token} err={type(exc).__name__}",
             log_fn=log_fn,
@@ -3825,6 +3835,8 @@ def _run_day_close_job(
           _stage_exit("dedupe", result="yielded", reason=reason)
           return "yielded"
         except Exception as exc:
+          if is_space_error(exc):
+            raise  # the job handler yields env:ENOSPC for this stage
           _log(
             f"queue_orchestrator day_close dedupe fail day={day_token} err={type(exc).__name__}",
             log_fn=log_fn,
@@ -4154,17 +4166,6 @@ def _run_day_close_job(
           log_fn=log_fn,
         )
         _stage_exit("tar_drop", result="fail", reason=type(exc).__name__)
-  except (DayCloseYieldError, SubprocessStopped) as exc:
-    # A restore or seal stopped by shutdown (reason=shutdown) yields like a
-    # hot-path yield; the stopped step already kept its partial or removed
-    # its temp.
-    reason = str(getattr(exc, "reason", "") or "yield_requested")
-    _log(
-      f"queue_orchestrator day_close stage_exit day={day_token} stage={stage} "
-      f"result=yielded reason={reason}",
-      log_fn=log_fn,
-    )
-    return "yielded"
   except RawGateCheckError:
     # The raw gate could not list the day or read the open tar (also inside
     # apply_batch_delete): the tar stays and the day requeues without an
@@ -4176,13 +4177,28 @@ def _run_day_close_job(
     )
     return "raw_gate_check_failed"
   except Exception as exc:
+    # A restore or seal stopped by shutdown (reason=shutdown) yields like a
+    # hot-path yield; the stopped step already kept its partial or removed
+    # its temp. A full filesystem yields env:ENOSPC (no attempt bump) until
+    # space returns.
+    if isinstance(exc, (DayCloseYieldError, SubprocessStopped)):
+      reason = str(getattr(exc, "reason", "") or "yield_requested")
+    elif is_space_error(exc):
+      reason = space.SPACE_DEFER_REASON
+    else:
+      _log(
+        f"queue_orchestrator day_close error day={day_token} err={type(exc).__name__}",
+        log_fn=log_fn,
+      )
+      # DE-12: a deterministic exception must consume attempts (cooldown,
+      # then a visible terminal) instead of an unbumped hot requeue loop.
+      return "error"
     _log(
-      f"queue_orchestrator day_close error day={day_token} err={type(exc).__name__}",
+      f"queue_orchestrator day_close stage_exit day={day_token} stage={stage} "
+      f"result=yielded reason={reason}",
       log_fn=log_fn,
     )
-    # DE-12: a deterministic exception must consume attempts (cooldown, then
-    # a visible terminal) instead of an unbumped hot requeue loop.
-    return "error"
+    return "yielded"
   finally:
     clear_memo = (
       getattr(day_state, "_clear_closed_raw_pass_memo", None)
@@ -7266,6 +7282,7 @@ def _drain_append_ready(
     ArchiveAppendOutcome,
     _archive_append_outcome_is_gate_skip,
     _archive_append_outcome_is_soft_requeue,
+    append_failure_result,
   )
 
   done = 0
@@ -7277,26 +7294,24 @@ def _drain_append_ready(
     space.release(key)  # the batch's bytes are on disk (or never written)
     done += 1
     jobs = _iter_claim_jobs(claim)
-    failed = False
-    result = None
     try:
       result = async_res.get(timeout=0)
     except Exception as exc:
-      failed = True
       _log(
         f"queue_orchestrator append fail path={key} err={type(exc).__name__} detail={exc}",
         log_fn=log_fn,
       )
-      _fail_append_batch(
-        client,
-        key,
-        jobs,
-        reason=f"append_failed:{type(exc).__name__}",
-        archive_data_dir=archive_data_dir,
-        log_fn=log_fn,
-      )
-    if failed:
-      continue
+      result = append_failure_result(exc)
+      if result is False:
+        _fail_append_batch(
+          client,
+          key,
+          jobs,
+          reason=f"append_failed:{type(exc).__name__}",
+          archive_data_dir=archive_data_dir,
+          log_fn=log_fn,
+        )
+        continue
     if getattr(result, "stopped", False):
       # The stop fires only while draining, so this requeue happens once per
       # shutdown and is not the batch's fault.
@@ -7328,10 +7343,11 @@ def _drain_append_ready(
       progress.record(day_tok, "requeue_noprogress", 1)
       # INV-NEG: a lock holder (restore, seal) ends, but a soft requeue that
       # never clears must still escalate instead of cycling forever. A space
-      # refusal under pressure parks until pressure ends (no G1 counter).
-      park = bool(getattr(result, "space_deferred", False)) and (
-        space.under_pressure()
-      )
+      # refusal under pressure parks until pressure ends (no G1 counter);
+      # without pressure it escalates as env:ENOSPC (env cooldown, and an
+      # env_ENOSPC quarantine that the idle pass restores, never exhausted).
+      space_deferred = bool(getattr(result, "space_deferred", False))
+      park = space_deferred and space.under_pressure()
       for job in jobs:
         if park:
           _dead_letter_claim(
@@ -7351,7 +7367,9 @@ def _drain_append_ready(
           claim=job,
           counter="env_defer",
           cap=cfg.get_sync_noprogress_escalate_after(),
-          reason="append_soft_requeue",
+          reason=space.SPACE_DEFER_REASON
+          if space_deferred
+          else "append_soft_requeue",
           archive_data_dir=archive_data_dir,
           log_fn=log_fn,
         )

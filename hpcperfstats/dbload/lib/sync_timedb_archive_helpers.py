@@ -146,6 +146,7 @@ from hpcperfstats.dbload.lib.sync_timedb_negative_states import (
   TRANSIENT,
   action_required_tag,
   is_environment_error,
+  is_space_error,
   stderr_reports_environment_error,
 )
 from hpcperfstats.dbload.lib.sync_timedb_parsing import (
@@ -11785,6 +11786,33 @@ class _LegacyGzStepError(RuntimeError):
   """A convert or merge step refused its input (the gz stays)."""
 
 
+def legacy_gz_fail_reason(exc: BaseException) -> str:
+  """
+  Name why a legacy gz convert or merge step failed (``LegacyGzResult``).
+
+  A step refusal keeps its own text; a full filesystem (``is_space_error``)
+  is ``env:ENOSPC``, which the ``migrate_legacy_gz`` stage yields on with no
+  attempt bump; anything else is the exception type name.
+
+  Args:
+    exc (BaseException): The exception the step raised.
+
+  Returns:
+    str: The ``LegacyGzResult`` reason.
+
+  Examples:
+    >>> legacy_gz_fail_reason(OSError(28, "No space left on device"))
+    'env:ENOSPC'
+    >>> legacy_gz_fail_reason(OSError(5, "Input/output error"))
+    'OSError'
+  """
+  from hpcperfstats.dbload.lib import sync_timedb_space_pressure as sp
+
+  if isinstance(exc, _LegacyGzStepError):
+    return str(exc)
+  return sp.SPACE_DEFER_REASON if is_space_error(exc) else type(exc).__name__
+
+
 def _convert_legacy_gz_to_zst(
   gz_path: str,
   zst_path: str,
@@ -11860,11 +11888,7 @@ def _convert_legacy_gz_to_zst(
     raise
   except (OSError, RuntimeError, tarfile.TarError) as exc:
     _remove_stage_tmp(zst_path, "gz2zst")
-    reason = (
-      str(exc)
-      if isinstance(exc, _LegacyGzStepError)
-      else (f"{type(exc).__name__}")
-    )
+    reason = legacy_gz_fail_reason(exc)
     if log_fn:
       log_fn(
         f"ERROR legacy gz convert failed gz={gz_path} reason={reason} "
@@ -12154,11 +12178,7 @@ def _merge_legacy_gz_into_zst(
     raise
   except (OSError, RuntimeError, tarfile.TarError) as exc:
     _remove_stage_tmp(zst_path, "gzmerge")
-    reason = (
-      str(exc)
-      if isinstance(exc, _LegacyGzStepError)
-      else (f"{type(exc).__name__}")
-    )
+    reason = legacy_gz_fail_reason(exc)
     if log_fn:
       log_fn(
         f"ERROR legacy gz merge failed gz={gz_path} reason={reason} err={exc}",
