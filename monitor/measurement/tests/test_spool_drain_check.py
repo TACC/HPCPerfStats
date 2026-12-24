@@ -374,3 +374,54 @@ def test_older_daemon_is_not_run_and_prints_no_site_check(tree):
     assert verdict(res).endswith("; spool report NOT_RUN (the installed daemon has no "
                                  "spool_left_s=: older build)"), res.stdout
     assert "site trailer check" not in res.stdout
+
+
+# Release first-fail lines of src/stats_buffer_rmq.c, as journalctl -o short-iso prints them.
+RMQ_LINES = (
+    "2026-12-24T10:00:01+0000 c460-220 hpcperfstatsd[7]: hpcperfstatsd: RMQ broker blocks "
+    "publishers (connection.blocked); sends skipped (count=1)\n"
+    "2026-12-24T10:30:00+0000 c460-220 hpcperfstatsd[7]: hpcperfstatsd: RMQ broker blocks "
+    "publishers (connection.blocked); sends skipped (count=40)\n"
+    "2026-12-24T10:05:00+0000 c460-220 hpcperfstatsd[7]: hpcperfstatsd: RMQ broker nacked a "
+    "publish; resending unacked messages (count=3)\n"
+    "2026-12-24T10:06:00+0000 c460-220 hpcperfstatsd[7]: hpcperfstatsd: RMQ confirm timeout; "
+    "reconnecting and resending unacked messages (count=2)\n")
+
+
+def test_broker_first_fail_lines_are_notes_and_keep_the_verdict(tree):
+    (tree / "journal").write_text(RMQ_LINES)
+    res, _ = report(tree, TRAILERS="")
+    assert res.returncode == 0, res.stdout
+    assert verdict(res).startswith("PASS spool_drain: "), res.stdout
+    notes = [line for line in res.stdout.splitlines() if line.startswith("NOTE spool_drain ")]
+    assert notes == [
+        "NOTE spool_drain rmq first-fail (information only): RMQ broker blocks publishers "
+        "(connection.blocked); sends skipped: 2 line(s), count up to 40, first at "
+        "2026-12-24T10:00:01+0000",
+        "NOTE spool_drain rmq first-fail (information only): RMQ broker nacked a publish; "
+        "resending unacked messages: 1 line(s), count up to 3, first at 2026-12-24T10:05:00+0000",
+        "NOTE spool_drain rmq first-fail (information only): RMQ confirm timeout; reconnecting "
+        "and resending unacked messages: 1 line(s), count up to 2, first at "
+        "2026-12-24T10:06:00+0000"], res.stdout
+
+
+def test_no_broker_first_fail_line_gives_no_note(tree):
+    res, _ = report(tree, TRAILERS="")
+    assert res.returncode == 0, res.stdout
+    assert "NOTE spool_drain" not in res.stdout
+
+
+def test_older_daemon_gives_no_broker_note(tree):
+    (tree / "journal").write_text(RMQ_LINES)
+    res, _ = run(tree)
+    assert res.returncode == 0, res.stdout
+    assert "NOTE spool_drain" not in res.stdout
+
+
+def test_broker_messages_match_journal_check():
+    """The drain check and scripts/lib/journal_check.py read the same daemon lines."""
+    text = SCRIPT.read_text()
+    jc = (SCRIPT.parents[2] / "scripts" / "lib" / "journal_check.py").read_text()
+    msgs = re.search(r"RMQ_FIRST_FAIL = \(\n((?:    \".*\",\n)+)\)", jc).group(1)
+    for msg in re.findall(r"\"(.*)\"", msgs):
+        assert "  '%s'\n" % msg in text, msg

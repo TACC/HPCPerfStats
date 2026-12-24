@@ -31,7 +31,9 @@
 # trailer after the drain (awaited HPCS_SPOOL_TRAILER_WAIT seconds, default send_freq + grace)
 # must show unsent_records at most the pre-outage level or the RAM window, whichever is larger.
 # A release daemon logs no trailer and an older daemon has no report: those items are NOT_RUN,
-# named in the PASS line.
+# named in the PASS line. With the report, each broker first-fail line of the check window
+# (publishers blocked, a nacked publish, a confirm timeout) prints one NOTE line with its line
+# count, highest count= and first timestamp; information only, the verdict does not change.
 # The conf and the recorded unit state come back on every exit path (EXIT trap); the conf is
 # never printed. Exit 0 PASS, 1 FAIL, 77 NOT_RUN (a prerequisite is missing; nothing was
 # changed); the last line is the verdict. Restarting the unit restarts collection on the node;
@@ -145,6 +147,34 @@ site_check() {
   echo "  --sample-period ${SF} --warmup-max-s ${w} \\"
   echo "  < monitor/measurement/bin/spool_trailer_check.py"
   echo "== end site trailer check"
+}
+
+# Release first-fail lines of src/stats_buffer_rmq.c (same list as scripts/lib/journal_check.py
+# RMQ_FIRST_FAIL); rmq_note_send_failure appends (count=N).
+RMQ_FIRST_FAIL=(
+  'RMQ broker blocks publishers (connection.blocked); sends skipped'
+  'RMQ broker nacked a publish; resending unacked messages'
+  'RMQ confirm timeout; reconnecting and resending unacked messages'
+)
+
+# rmq_notes FILE: one NOTE per RMQ_FIRST_FAIL message in the short-iso journal FILE with its line
+# count, highest count= and first timestamp; information only, the verdict does not change.
+rmq_notes() {
+  local m
+  for m in "${RMQ_FIRST_FAIL[@]}"; do
+    awk -v m="${m}" 'index($0, m) {
+        n++
+        if (n == 1) t = $1
+        if (match($0, /\(count=[0-9]+\)/)) {
+          c = substr($0, RSTART + 7, RLENGTH - 8) + 0
+          if (c > max) max = c
+        }
+      }
+      END {
+        if (n) printf "NOTE spool_drain rmq first-fail (information only): %s: %d line(s), " \
+          "count up to %d, first at %s\n", m, n, max, t
+      }' "$1"
+  done
 }
 
 # spool_report FILE: judge the DEBUG trailers in the journal FILE (header); sets SPOOL to the
@@ -294,6 +324,11 @@ fi
 
 journalctl -u "${UNIT}" --since "@${T0}" -o cat --no-pager >"${TMP}/journal" 2>/dev/null
 grep -c 'Spooled [0-9]* unsent sample' "${TMP}/journal" | sed 's/^/journal shutdown spools: /'
+if test "${REPORT}" = 1; then
+  journalctl -u "${UNIT}" --since "@${T0}" -o short-iso --no-pager >"${TMP}/journal_ts" \
+    2>/dev/null
+  rmq_notes "${TMP}/journal_ts"
+fi
 LOSS='Cannot spool|they are lost|spool: cannot|bad frame|malformed record|retention limit'
 LOSS="${LOSS}|Cannot open the spool|Spool close failed|spool_(dropped|bad)=[1-9]"
 bad="$(grep -E "${LOSS}" "${TMP}/journal" | head -n 1 | cut -c1-200)"

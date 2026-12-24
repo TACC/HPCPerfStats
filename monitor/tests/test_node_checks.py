@@ -288,6 +288,77 @@ class SpoolReport(unittest.TestCase):
             self.assertEqual(jc.main(argv), 0)
 
 
+# Release first-fail lines of src/stats_buffer_rmq.c (rmq_note_send_failure appends the count).
+BLOCKED = "RMQ broker blocks publishers (connection.blocked); sends skipped"
+NACKED = "RMQ broker nacked a publish; resending unacked messages"
+CONFIRM = "RMQ confirm timeout; reconnecting and resending unacked messages"
+
+
+class RmqFirstFail(unittest.TestCase):
+    """The broker's blocked / nack / confirm-timeout first-fail lines are a NOTE with their
+    count and first timestamp on a spool-report build, never a failure: a site broker in a
+    resource alarm blocks publishers by design."""
+
+    def test_lines_in_the_window_are_notes_with_counts_and_first_time(self) -> None:
+        journal = (SPOOL_HOURLY
+                   + "Dec 24 10:00:01 c1 hpcperfstatsd[7]: hpcperfstatsd: %s (count=1)\n" % BLOCKED
+                   + "Dec 24 11:30:00 c1 hpcperfstatsd[7]: hpcperfstatsd: %s (count=40)\n"
+                   % BLOCKED
+                   + "2026-12-24T10:05:00+0000 c1 hpcperfstatsd[7]: hpcperfstatsd: %s (count=3)\n"
+                   % NACKED
+                   + "hpcperfstatsd: %s (count=2)\n" % CONFIRM)
+        problems, notes = jc.spool_report_findings(journal, True)
+        self.assertEqual(problems, [])
+        self.assertIn("spool report: 1 hourly line(s) with spool_left_s=", notes)
+        self.assertIn("rmq first-fail (information only): %s: 2 line(s), count up to 40, first "
+                      "at Dec 24 10:00:01" % BLOCKED, notes)
+        self.assertIn("rmq first-fail (information only): %s: 1 line(s), count up to 3, first "
+                      "at 2026-12-24T10:05:00+0000" % NACKED, notes)
+        self.assertIn("rmq first-fail (information only): %s: 1 line(s), count up to 2, first "
+                      "at an unknown time (no timestamp in the journal)" % CONFIRM, notes)
+
+    def test_notes_also_without_an_hourly_line_and_beside_a_failure(self) -> None:
+        line = "hpcperfstatsd: %s (count=5)\n" % NACKED
+        problems, notes = jc.spool_report_findings(START + line, True)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 2)
+        self.assertIn("count up to 5", notes[1])
+        problems, notes = jc.spool_report_findings(HOURLY % 0 + line, True)
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(len(notes), 1)
+        self.assertIn(NACKED, notes[0])
+
+    def test_absent_lines_give_no_note(self) -> None:
+        connect = "hpcperfstatsd: RMQ connect/attach failed (count=1)\n"
+        _, notes = jc.spool_report_findings(SPOOL_HOURLY + connect, True)
+        self.assertEqual(notes, ["spool report: 1 hourly line(s) with spool_left_s="])
+
+    def test_older_build_reports_nothing(self) -> None:
+        problems, notes = jc.spool_report_findings(
+            HOURLY % 0 + "hpcperfstatsd: %s (count=1)\n" % BLOCKED, False)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 1)
+        self.assertNotIn(BLOCKED, notes[0])
+
+    def test_cli_verdict_and_exit_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            j, c, b = Path(td) / "j", Path(td) / "c", Path(td) / "hpcperfstatsd"
+            c.write_text(RCONF, encoding="utf-8")
+            b.write_bytes(b"spool_left_s=%lld")
+            legs = ReleaseJournal.LEGS.replace(HOURLY % 0, SPOOL_HOURLY)
+            argv = ["--all-runs", "--journal", str(j), "--conf", str(c), "--class", "spr",
+                    "--pmu-devices", td, "--sys-cpu", td, "--daemon-binary", str(b)]
+            j.write_text(legs + "hpcperfstatsd: %s (count=9)\n" % BLOCKED, encoding="utf-8")
+            self.assertEqual(jc.main(argv), 0)
+
+    def test_messages_match_the_daemon_source(self) -> None:
+        src = (MONITOR / "src" / "stats_buffer_rmq.c").read_text(encoding="utf-8")
+        self.assertEqual(jc.RMQ_FIRST_FAIL, (BLOCKED, NACKED, CONFIRM))
+        for msg in jc.RMQ_FIRST_FAIL:
+            self.assertIn('"%s"' % msg, src)
+        self.assertIn('ERROR("%s (count=%lu)\\n", msg, count);', src)
+
+
 OPA_SCHEMA = ("$sentinels 4\n!host_opa port_xmit_data,E port_rcv_data,E port_xmit_pkts,E "
               "port_rcv_pkts,E port_xmit_wait,E\n")
 LATCH = ("host_opa hfi1_0/1: classic sysfs data counters unusable; reading the STL PMA over "

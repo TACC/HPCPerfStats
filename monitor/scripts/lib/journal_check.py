@@ -29,7 +29,10 @@ Spool report (both modes), only when the installed daemon has it: its binary
 ``spool_left_s=`` or a ``%spool v=1`` trailer. Every hourly status line must then carry
 ``spool_left_s=<int>`` (>= 0), and no line may warn about ``rmq_confirm_timeout`` (the packaged
 conf leaves it at its default). No hourly line in the window, or an older daemon, is a NOT_RUN
-note for these items, not a failure.
+note for these items, not a failure. The broker first-fail lines (``RMQ_FIRST_FAIL``: publishers
+blocked, a nacked publish, a confirm timeout) found in the window are a NOTE each with their line
+count, highest ``count=`` and first timestamp: information only, never a failure (a site broker
+in a resource alarm blocks publishers by design).
 
 CLI exit 0 PASS, 1 FAIL, 2 NOT_RUN (empty journal or unknown class); ``--mode`` defaults to the
 conf's ``cpu_counter_mode``. Python 3.7+.
@@ -67,6 +70,15 @@ SCAN_CHUNK = 1 << 20
 HOURLY_STATUS = "hourly status: "
 SPOOL_LEFT_RE = re.compile(r"\bspool_left_s=(\d+)(?=\s|$)")
 CONFIRM_WARN_RE = re.compile(r"(?i)\b(ignor\w*|invalid|unknown|warn\w*|error)\b")
+# Release first-fail lines of src/stats_buffer_rmq.c; rmq_note_send_failure appends (count=N).
+RMQ_FIRST_FAIL = (
+    "RMQ broker blocks publishers (connection.blocked); sends skipped",
+    "RMQ broker nacked a publish; resending unacked messages",
+    "RMQ confirm timeout; reconnecting and resending unacked messages",
+)
+RMQ_COUNT_RE = re.compile(r"\(count=(\d+)\)")
+# journalctl -o short ("Dec 24 10:00:01") or -o short-iso; -o cat has no timestamp.
+JOURNAL_TIME_RE = re.compile(r"^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\S+)")
 
 
 def parse_conf(text):
@@ -242,6 +254,23 @@ def spool_report_built(binary, journal):
     return False
 
 
+def rmq_first_fail_notes(journal):
+    """One note per ``RMQ_FIRST_FAIL`` message in ``journal``: line count, highest ``count=`` and
+    the first line's timestamp."""
+    notes = []
+    for msg in RMQ_FIRST_FAIL:
+        lines = [line for line in journal.splitlines() if msg in line]
+        if not lines:
+            continue
+        counts = [int(m.group(1)) for m in map(RMQ_COUNT_RE.search, lines) if m]
+        when = JOURNAL_TIME_RE.match(lines[0])
+        notes.append("rmq first-fail (information only): %s: %d line(s), count up to %s, first "
+                     "at %s" % (msg, len(lines), max(counts) if counts else "?",
+                                when.group(1) if when
+                                else "an unknown time (no timestamp in the journal)"))
+    return notes
+
+
 def spool_report_findings(journal, built):
     """(problems, notes) for the spool report items (module docstring)."""
     if not built:
@@ -257,12 +286,13 @@ def spool_report_findings(journal, built):
         if "rmq_confirm_timeout" in line and CONFIRM_WARN_RE.search(line):
             problems.append("rmq_confirm_timeout warning with the conf in force: %s"
                             % line.strip()[:200])
+    rmq = rmq_first_fail_notes(journal)
     if not hourly:
         return problems, ["spool report: NOT_RUN for spool_left_s= (no hourly status line in "
-                          "the window)"]
+                          "the window)"] + rmq
     if problems:
-        return problems, []
-    return [], ["spool report: %d hourly line(s) with spool_left_s=" % hourly]
+        return problems, rmq
+    return [], ["spool report: %d hourly line(s) with spool_left_s=" % hourly] + rmq
 
 
 def _named_holders(line):
