@@ -107,10 +107,28 @@ def test_late_hold_has_an_exit_and_is_reached_by_append_dispatch():
   from hpcperfstats.dbload.lib import sync_timedb_queue_orchestrator as qo
 
   assert set(ns.SYNC_TIMEDB_NEGATIVE_STATE_EXITS["append_restore_hold"]) == {
-    "late_hold"
+    "late_hold",
+    "restored_tar_cap",
   }
   assert ns.negative_state_exit("append_restore_hold", "late_hold") == (
     "fraction_or_restore_or_max_hold_release"
   )
   src = inspect.getsource(qo._try_submit_pending_append_days)
   assert "lah.late_hold(" in src and "lah.clear_late_hold(" in src
+
+
+def test_restored_tar_cap_has_an_exit_and_is_reached_by_append_dispatch():
+  """INV-NEG: the restored-tar cap hold names its clear (reseal + drop)."""
+  import inspect
+
+  from hpcperfstats.dbload.lib import (
+    sync_timedb_queue_orchestrator as qo,
+    sync_timedb_space_pressure as sp,
+  )
+
+  assert ns.negative_state_exit("append_restore_hold", "restored_tar_cap") == (
+    "restored_day_reseal_and_tar_drop"
+  )
+  src = inspect.getsource(qo._try_submit_pending_append_days)
+  assert "space.restored_tar_cap_reached(" in src
+  assert "restored_tar_cap_reached(" in inspect.getsource(sp.admit_restore)

@@ -148,18 +148,20 @@ def _archive_members_store_test_policy(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _space_pressure_off_by_default(monkeypatch):
-  """Keep the 1T space-pressure default from tracking the test host's disk."""
+  """Keep the 5% space-pressure default from tracking the test host's disk."""
   from hpcperfstats.dbload.lib import (
+    archive_space_budget as budget,
     conf_parser as cfg,
     sync_timedb_space_pressure as space,
   )
 
-  monkeypatch.setattr(
-    cfg, "get_sync_archive_space_pressure_free_bytes", lambda: 0
-  )
+  # 0 is rejected in an INI; here it keeps every tier but the hard reserve 0.
+  monkeypatch.setattr(cfg, "get_archive_space_low_pct", lambda: 0.0)
   space.reset_for_tests()
+  budget.reset_for_tests()
   yield
   space.reset_for_tests()
+  budget.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

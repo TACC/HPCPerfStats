@@ -106,7 +106,8 @@ Attributes:
   _HANDOFF_DEFER_LOG_STATE: Rate-limit state for the handoff deferred INFO.
   DAY_CLOSE_CLAIM_VACATE_LOG_INTERVAL_S: Seconds between ``yielded`` vacate
     INFO lines per calendar day (yielded reclaim spam guard).
-  _day_close_identity_sort_key: Calendar sort key for oldest-first fill (H18).
+  _day_close_identity_sort_key: Restored-first, then calendar sort key for
+    the oldest-first fill (H18).
   _prioritize_day_close_list_oldest_first: Reorder day_close LIST before claim.
   _discover_bg_executor: Single-worker executor for idle fd -X GNU stat (P1-10).
   _discover_bg_future: In-flight background discover future, or ``None``.
@@ -146,6 +147,7 @@ from multiprocessing.pool import AsyncResult
 from typing import Any
 
 from hpcperfstats.dbload.lib import (
+  archive_space_budget as budget,
   conf_parser as cfg,
   daemon_telemetry as tel,
   shutdown_utils as _shutdown_utils,
@@ -2040,6 +2042,10 @@ def _idle_reconstruct_pass(
   # its orphan salvage tails.
   with contextlib.suppress(Exception):
     remove_orphan_salvage_tails_in_daily_dir(tgz_archive_dir, log_fn=log_fn)
+  # Tars restored before restores wrote markers: tagged a few per pass
+  # (T1 listing each), so the restored-tar cap and ledger see them.
+  with contextlib.suppress(Exception):
+    budget.backfill_restored_tags(tgz_archive_dir)
   with contextlib.suppress(Exception):
     remove_covered_restore_failed_salvage(
       tgz_archive_dir, archive_dir, log_fn=log_fn
@@ -3143,30 +3149,33 @@ def _day_close_migrate_legacy_gz(
       need = os.path.getsize(gz_path)
       if os.path.isfile(zst_path):
         need += os.path.getsize(zst_path)
-      if not ah.archive_space_admit(tar_path, need, op=stage, log_fn=log_fn):
-        return _yield("env:ENOSPC")
-      with try_file_write_lock(tar_path), ah.tar_sealing(tar_path):
-        ah.recover_interrupted_append(tar_path, log_fn=log_fn)
-        with try_file_write_lock(gz_path):
-          if raw:
-            listing = ah.stream_archive_member_digests(
-              gz_path, checkpoint=_checkpoint
+      with ah.archive_space_reserved(
+        tar_path, need, op=stage, log_fn=log_fn
+      ) as admitted:
+        if not admitted:
+          return _yield("env:ENOSPC")
+        with try_file_write_lock(tar_path), ah.tar_sealing(tar_path):
+          ah.recover_interrupted_append(tar_path, log_fn=log_fn)
+          with try_file_write_lock(gz_path):
+            if raw:
+              listing = ah.stream_archive_member_digests(
+                gz_path, checkpoint=_checkpoint
+              )
+              sizes: dict[str, int] = {}
+              for m in listing.members:
+                sizes[m.key] = max(m.size, sizes.get(m.key, 0))
+              if not all(_raw_in_gz_listing(p, sizes) for p in raw):
+                _LEGACY_GZ_NEGATIVE_CACHE[tar_path] = raw_key
+                _log(f"{head} result=ok reason=raw_not_in_gz", log_fn=log_fn)
+                return None
+            outcome = ah.migrate_one_daily_legacy_gz(
+              tar_path,
+              keep_tar=keep_tar,
+              zstd_threads=cfg.get_archive_zstd_threads(),
+              compress_level=cfg.get_archive_zstd_level(),
+              log_fn=log_fn,
+              checkpoint=_checkpoint,
             )
-            sizes: dict[str, int] = {}
-            for m in listing.members:
-              sizes[m.key] = max(m.size, sizes.get(m.key, 0))
-            if not all(_raw_in_gz_listing(p, sizes) for p in raw):
-              _LEGACY_GZ_NEGATIVE_CACHE[tar_path] = raw_key
-              _log(f"{head} result=ok reason=raw_not_in_gz", log_fn=log_fn)
-              return None
-          outcome = ah.migrate_one_daily_legacy_gz(
-            tar_path,
-            keep_tar=keep_tar,
-            zstd_threads=cfg.get_archive_zstd_threads(),
-            compress_level=cfg.get_archive_zstd_level(),
-            log_fn=log_fn,
-            checkpoint=_checkpoint,
-          )
     finally:
       release_seal_slot(tar_path)
   except TimeoutError:
@@ -6811,8 +6820,7 @@ def _append_batch_need(day: str, tar_path: str, take: int) -> int | None:
 
   The batch's new bytes plus a restore of a sealed day must keep the hard
   reserve, room for that day's reseal and other admitted work's
-  reservations, also when ``sync_archive_space_pressure_free_bytes`` is 0
-  (only the pressure freeze is off then). A refused batch stays parked.
+  reservations, under pressure or not. A refused batch stays parked.
   When the tar's filesystem can
   reflink the batch's raw files (``clone_capable``) an append shares their
   blocks and writes only ``CLONE_HEADER_BYTES`` per member; otherwise (or
@@ -6866,7 +6874,7 @@ def _try_submit_pending_append_days(
   Submit one clone-append batch per free daily tar from in-memory day lists.
 
   Only the days ``_select_append_day`` allows get a batch (every day without
-  pressure or with ``sync_archive_space_pressure_free_bytes`` 0; under
+  pressure; under
   pressure only clone appends that need no restore), a day whose tar this
   process is sealing stays parked until the seal ends, and a batch is
   submitted only when its new bytes plus any restore of a sealed day keep
@@ -6877,8 +6885,10 @@ def _try_submit_pending_append_days(
   a multi-day restore never holds every writer. A restore batch whose worker
   then finds nothing to add still holds the slot until it drains. A restore
   batch also stays parked while ``live_seal_slot_waiter_count`` is above 0
-  (DE-46: a restored day is one more open tar for the seal queue); the
-  census token ``restore_held=`` counts the batches held for that reason.
+  (DE-46: a restored day is one more open tar for the seal queue) or while
+  ``space.RESTORED_TAR_CAP`` restored past-day tars are on disk
+  (``space.restored_tar_cap_reached``); the census token ``restore_held=``
+  counts the batches held for either reason.
   Before either, a sealed, tar-dropped day whose parked bytes are under the
   late hold's threshold stays parked (``lah.late_hold``; census
   ``late_held=``), and a day whose tar exists again drops its hold entry.
@@ -6963,19 +6973,23 @@ def _try_submit_pending_append_days(
   # within each group (the oldest day finishes its appends and can seal); a
   # restore batch waits, parked, while one of them is still unsubmitted or a
   # restore slot is taken. DE-46: it also waits while any day waits for a
-  # seal slot (seals never wait on restores).
+  # seal slot (seals never wait on restores), and while
+  # RESTORED_TAR_CAP restored past-day tars are on disk.
   restoring = sum(space.restore_bytes_estimate(t) > 0 for t in inflight)
   plain_left = sum(not r[0] for r in ready)
   seal_waiters = (
     live_seal_slot_waiter_count() if any(r[0] for r in ready) else 0
   )
   held = 0
+  capped = None  # one daily-dir scan per pass, at the first restore batch
   for restore, day, tar_path, take in sorted(ready):
     if len(inflight) >= cap:
       break
     if restore and (plain_left or restoring >= APPEND_RESTORE_SLOTS):
       continue
-    if restore and seal_waiters:
+    if restore and not seal_waiters and capped is None:
+      capped = space.restored_tar_cap_reached(tar_path, in_flight=restoring)
+    if restore and (seal_waiters or capped):
       held += 1
       continue
     need = _append_batch_need(day, tar_path, take)
@@ -7475,34 +7489,40 @@ def _drain_append_ready(
   return done
 
 
-def _day_close_identity_sort_key(identity: str) -> str:
+def _day_close_identity_sort_key(identity: str) -> tuple[bool, str]:
   """
-  Calendar day token for oldest-first day_close LIST ordering.
+  Restored-first, then calendar-day key for day_close LIST ordering.
 
-  Unknown or non-ISO identities sort last so seal-quiet frozen days
-  claim before malformed LIST entries.
+  A restored past-day tar (``archive_space_budget.tar_is_restored``: its
+  persisted marker, one read and one ``stat``) holds unshared bytes and
+  counts against ``RESTORED_TAR_CAP``,
+  so its day claims first; then oldest day first. Unknown or non-ISO
+  identities sort last so seal-quiet frozen days claim before malformed
+  LIST entries.
 
   Args:
     identity (str): day_close job identity (tar path or day token).
 
   Returns:
-    str: ``YYYY-MM-DD`` sort key, or ``9999-99-99`` when unresolved.
+    tuple[bool, str]: ``(not restored, YYYY-MM-DD)``, the day being
+    ``9999-99-99`` when unresolved.
 
   Examples:
     >>> _day_close_identity_sort_key("/d/2026-08-17.tar")
-    '2026-08-17'
+    (True, '2026-08-17')
     >>> _day_close_identity_sort_key("not-a-day")
-    '9999-99-99'
+    (True, '9999-99-99')
   """
   tok = progress.day_token_from_day_close_identity(identity) or ""
-  if len(tok) == 10 and tok[4] == "-" and tok[7] == "-":
-    return tok
-  return "9999-99-99"
+  if not (len(tok) == 10 and tok[4] == "-" and tok[7] == "-"):
+    tok = "9999-99-99"
+  restored = identity.endswith(".tar") and budget.tar_is_restored(identity)
+  return (not restored, tok)
 
 
 def _prioritize_day_close_list_oldest_first(client: Any) -> bool:
   """
-  Reorder the day_close LIST so oldest calendar days claim first (H18).
+  Reorder the day_close LIST: restored days, then oldest days, claim first.
 
   Args:
     client (Any): In-process job store (must expose ``list_slice`` / ``reorder_list``).
@@ -8892,6 +8912,9 @@ def _count_raw_stats_files_on_disk(archive_dir: str) -> int:
 
   Same fd walk as discover (``<archive>/<host>/<file>``, ``current*``
   excluded), minus lock sidecars and dot-prefixed sidecar directories.
+  The same stat stream feeds the space ledger's raw age buckets and one
+  raw inflow sample (``archive_space_budget.note_raw_walk``); no second
+  walk.
 
   Args:
     archive_dir (str): Archive data directory (walker root).
@@ -8901,20 +8924,23 @@ def _count_raw_stats_files_on_disk(archive_dir: str) -> int:
 
   Raises:
     FindStatsDiscoveryError: When the walk fails (caller keeps the last
-      count).
+      count; no inflow sample is recorded).
 
   Examples:
     >>> _count_raw_stats_files_on_disk("/nope")
     0
   """
-  return sum(
-    1
+  n, buckets, recent = budget.summarize_raw_records(
+    rec
     for rec in iter_find_printf_records_streaming(
       iter_find_stats_stdout_chunks(archive_dir)
     )
     if not is_internal_archive_stats_path(rec.path)
     and not _is_lock_name(os.path.basename(rec.path))
   )
+  if os.path.isdir(archive_dir):
+    budget.note_raw_walk(archive_dir, buckets, recent)
+  return n
 
 
 def _raw_stats_files_on_disk_token(
@@ -9142,7 +9168,9 @@ def _reconstruct_coordinator_loop(
             raw_tok += (
               f" last_ingested_backfill_day={_LAST_INGESTED_BACKFILL_DAY}"
             )
-          raw_tok += space.census_token(cfg.get_daily_archive_dir_path())
+          daily_dir = cfg.get_daily_archive_dir_path()
+          raw_tok += space.census_token(daily_dir)
+          raw_tok += budget.ledger_token(daily_dir, directory)
           raw_tok += jq.space_parked_census_token(directory)
           raw_tok += format_legacy_gz_census_token()
           health_tok = _census_health_tokens(directory)
@@ -9467,6 +9495,8 @@ def run_sync_timedb_queue_orchestrator(
       sweep_dead_archive_scratch(
         tgz_archive_dir, archive_dir=directory, log_fn=log_fn, boot=True
       )
+    # A bad archive_space_low_pct stops the daemon here, before any work.
+    cfg.validate_archive_space_settings()
     last_exit.handlers_installed = install_cooperative_shutdown_handlers(
       log_fn=log_fn
     )

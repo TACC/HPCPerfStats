@@ -1,7 +1,8 @@
 """Archive free-space pressure: appends and restores yield to day close.
 
-With ``sync_archive_space_pressure_free_bytes`` = X set, pressure starts when
-the archive filesystem has less than X free and lasts until it has 2X free.
+With a pressure line X (``archive_space_budget.tiers``), pressure starts
+when the archive filesystem has less than X free and lasts until it has 2X
+free.
 Under pressure nothing grows the disk but a seal and a reflink clone append
 that cannot grow the filesystem (open tar or new tar): appends that would
 restore a sealed day or copy raw bytes stay parked, every restore (append,
@@ -20,6 +21,7 @@ import tarfile
 import pytest
 
 from hpcperfstats.dbload.lib import (
+  archive_space_budget as asb,
   conf_parser as cfg,
   sync_timedb_archive_helpers as ah,
   sync_timedb_job_store as jq,
@@ -86,10 +88,22 @@ def test_append_batch_need_unknown_day_reserves_raw_bytes(
   assert calls == []
 
 
-def _set(monkeypatch, *, threshold: int, free: int):
-  monkeypatch.setattr(
-    cfg, "get_sync_archive_space_pressure_free_bytes", lambda: threshold
+def _tiers(threshold: int) -> asb.Tiers:
+  """Tiers whose pressure line is ``threshold`` (0 = off)."""
+  return asb.Tiers(
+    size=100 * TIB,
+    pressure_line=threshold,
+    resume=2 * threshold,
+    listend_floor=int(0.6 * threshold),
+    listend_resume=int(0.7 * threshold),
+    broker_limit=int(0.2 * threshold),
+    hard_reserve=GIB,
+    inflow_per_day=None,
   )
+
+
+def _set(monkeypatch, *, threshold: int, free: int):
+  monkeypatch.setattr(asb, "tiers", lambda _p: _tiers(threshold))
   monkeypatch.setattr(sp, "_free_bytes", lambda _p: free)
 
 
@@ -109,9 +123,8 @@ def test_byte_size_setting_accepts_suffixes(raw, expected):
   assert cfg.parse_byte_size(raw) == expected
 
 
-def test_default_pressure_threshold_is_one_tib():
-  raw = cfg.INI_OPTION_DEFAULTS["sync_archive_space_pressure_free_bytes"]
-  assert cfg.parse_byte_size(raw) == 1 << 40
+def test_default_pressure_is_five_percent():
+  assert cfg.INI_OPTION_DEFAULTS["archive_space_low_pct"] == "5"
 
 
 def test_gate_off_never_pressure(monkeypatch):
@@ -136,16 +149,14 @@ def _statfs(monkeypatch, *, free=None, error=None):
   def disk_usage(_path):
     if error:
       raise error
-    return type("U", (), {"free": free})()
+    return type("U", (), {"free": free, "total": 100 * TIB, "used": 0})()
 
-  monkeypatch.setattr(sp.shutil, "disk_usage", disk_usage)
+  monkeypatch.setattr(asb.shutil, "disk_usage", disk_usage)
 
 
 def test_statfs_error_is_unknown_not_a_full_disk(monkeypatch, tmp_path):
   """F6: EIO on statfs used to read as 0 free and turn pressure on."""
-  monkeypatch.setattr(
-    cfg, "get_sync_archive_space_pressure_free_bytes", lambda: TIB
-  )
+  monkeypatch.setattr(cfg, "get_archive_space_low_pct", lambda: 1.0)
   _statfs(monkeypatch, error=OSError(5, "EIO"))
   assert not sp.under_pressure(str(tmp_path))
   _statfs(monkeypatch, free=TIB // 2)
@@ -220,9 +231,15 @@ def test_hard_reserve_check_leaves_room_for_the_reseal(monkeypatch):
 
 def test_census_token(monkeypatch):
   _set(monkeypatch, threshold=TIB, free=int(3.2 * TIB))
-  assert sp.census_token("/d") == " space=ok free=3.2T pressure_below=1.0T"
+  assert sp.census_token("/d") == (
+    " space=ok free=3.2T pressure_below=1.0T listend_floor=614.4G"
+    " hard_reserve=1.0G"
+  )
   _set(monkeypatch, threshold=4 * TIB, free=int(3.2 * TIB))
-  assert sp.census_token("/d") == " space=pressure free=3.2T resume_at=8.0T"
+  assert sp.census_token("/d") == (
+    " space=pressure free=3.2T resume_at=8.0T listend_floor=2.4T"
+    " hard_reserve=1.0G"
+  )
 
 
 # --- reflink era: only sealed-day restores and copies are gated ----------
@@ -484,6 +501,31 @@ def test_submit_without_pressure_feeds_every_day(monkeypatch, tmp_path):
   assert got == ["2026-09-01.tar", "2026-09-02.tar"]
 
 
+def test_append_restore_parked_at_the_restored_tar_cap(monkeypatch, tmp_path):
+  """User decision 2026-12-23: a third sealed-day restore waits while two restored past
+  days sit on disk; no-restore batches still go."""
+  for day in ("2026-08-01", "2026-08-02"):
+    tar = tmp_path / f"{day}.tar"
+    tar.write_bytes(b"t")
+    (tmp_path / f"{day}.tar.zst").write_bytes(b"z")
+    asb.tag_restored_tar(str(tar), f"{tar}.zst")
+  restore_for = {"2026-09-03": GIB, "2026-09-04": 0}
+  got = _submit(
+    monkeypatch,
+    tmp_path,
+    ["2026-09-03", "2026-09-04"],
+    free=3 * TIB,
+    restore_for=restore_for,
+  )
+  assert got == ["2026-09-04.tar"]
+  assert qo._APPEND_DAY_LISTS.peek_len("2026-09-03") == 1
+  (tmp_path / "2026-08-01.tar").unlink()  # a restored day resealed, dropped
+  got = _submit(
+    monkeypatch, tmp_path, ["2026-09-03"], free=3 * TIB, restore=GIB
+  )
+  assert got == ["2026-09-03.tar"]
+
+
 def test_submit_under_pressure_feeds_no_copying_day(monkeypatch, tmp_path):
   got = _submit(
     monkeypatch, tmp_path, ["2026-09-02", "2026-09-01"], free=TIB // 2
@@ -503,13 +545,12 @@ def test_submit_skips_day_whose_restore_breaks_hard_reserve(
   assert qo._APPEND_DAY_LISTS.peek_len("2026-09-01") == 1
 
 
-@pytest.mark.parametrize(
-  ("raw", "expected"),
-  [("2T", 2 << 40), ("0", 0), ("1 TiB please", 1 << 40), ("", 0)],
-)
-def test_bad_ini_value_falls_back_to_default(raw, expected):
-  """Review #3: a typo must not raise on the append/census/seal threads."""
-  assert cfg.space_pressure_bytes_from_ini(raw) == expected
+@pytest.mark.parametrize("raw", ["0", "-1", "", "5 percent please", "101"])
+def test_bad_ini_value_is_rejected_with_a_clear_error(raw):
+  """User decision 2026-12-23: no off switch; a bad value stops the daemon at startup."""
+  with pytest.raises(ValueError, match="archive_space_low_pct"):
+    cfg.archive_space_low_pct_from_ini(raw)
+  assert cfg.archive_space_low_pct_from_ini("7.5") == 7.5
 
 
 def test_reservations_count_against_the_hard_reserve(monkeypatch):

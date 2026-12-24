@@ -333,8 +333,8 @@ authorize_url = %(oauth_base_url)s/oauth2/authorize?client_id=%(client_id)s&redi
 # Free-space reserve for reseal/restore/rebuild/repair/salvage (bytes); a denial defers as env:ENOSPC, never a failure.
 # sync_archive_min_free_bytes = 10737418240
 
-# Free bytes on the daily archive filesystem below which appends yield to day close; K/M/G/T suffixes, 0 disables (default 1T).
-# sync_archive_space_pressure_free_bytes = 1T
+# Percent of the archive filesystem that starts space pressure; the listend floor and broker limit derive from it and the measured raw inflow (default 5; must be above 0).
+# archive_space_low_pct = 5
 
 # Hours a stranded archive scratch file (<day>.tar.<kind>.tmp), hps_* staging dir or sidecar write temp (.atomic.*, *.json.tmp) may sit unmodified before the idle sweep removes it (default 24; 0 disables; report mode only logs).
 # sync_archive_scratch_max_idle_hours = 24

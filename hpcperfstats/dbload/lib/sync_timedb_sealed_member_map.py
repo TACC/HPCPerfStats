@@ -32,6 +32,8 @@ Attributes:
   _CACHE: Process-local cache ``map_path -> (identity, members)``.
   _CACHE_LOCK: Guards ``_CACHE`` and ``_PREFIX_CACHE``.
   _CACHE_MAX: Maximum cached day maps (oldest evicted first).
+  _RATIO_CACHE: ``map_path -> (mtime_ns, zst/tar ratio)`` for
+    ``site_zst_tar_ratio``, pruned to the maps on disk each call.
   _REBUILD_EXECUTOR: Lazily started daemon worker thread for T2 rebuilds and
     DL-3 prefix checks.
   _REBUILD_QUEUE: Pending worker items ``(kind, normalized archive path)``,
@@ -88,6 +90,7 @@ import json
 import os
 import queue
 import re
+import statistics
 import threading
 import time
 from collections import OrderedDict
@@ -109,6 +112,7 @@ SEALED_MEMBER_MAP_KIND = "sealed_member_map"
 _CACHE: OrderedDict[str, tuple[dict[str, int], dict[str, int]]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 8
+_RATIO_CACHE: dict[str, tuple[int, float | None]] = {}
 _REBUILD_EXECUTOR: threading.Thread | None = None
 _REBUILD_QUEUE: queue.Queue[tuple[str, str]] = queue.Queue()
 _REBUILD_LOCK = threading.Lock()
@@ -342,6 +346,78 @@ def sealed_members_lookup(
     while len(_CACHE) > _CACHE_MAX:
       _CACHE.popitem(last=False)
   return members
+
+
+def _map_zst_tar_ratio(map_path: str) -> float | None:
+  """
+  Return the sealed size over the member byte sum recorded in one map.
+
+  Args:
+    map_path (str): ``.sync_timedb_sealed_members/<day>.json`` path.
+
+  Returns:
+    float | None: ``zst_identity.size / sum(entries)``, or None when the map
+    does not load or holds no bytes.
+
+  Examples:
+    >>> _map_zst_tar_ratio("/nonexistent.json") is None
+    True
+  """
+  doc = load_persistence_document(map_path, SEALED_MEMBER_MAP_KIND)
+  if not isinstance(doc, dict):
+    return None
+  entries = doc.get("entries")
+  identity = doc.get("zst_identity")
+  try:
+    total = sum(int(v) for v in entries.values())
+    zst = int(identity["size"])
+  except AttributeError, KeyError, TypeError, ValueError:
+    return None
+  return zst / total if zst > 0 and total > 0 else None
+
+
+def site_zst_tar_ratio(daily_dir: str) -> float | None:
+  """
+  Return the median zst/tar byte ratio of the site's own sealed maps (T0).
+
+  Each map records the sealed file size and the member bytes it was sealed
+  from; a map is read once per mtime and the ratio cached.
+
+  Args:
+    daily_dir (str): Daily archive directory.
+
+  Returns:
+    float | None: Median ratio, or None when no map has one.
+
+  Examples:
+    >>> site_zst_tar_ratio("/nonexistent") is None
+    True
+  """
+  root = os.path.join(str(daily_dir), SEALED_MEMBER_MAP_DIRNAME)
+  try:
+    names = sorted(n for n in os.listdir(root) if n.endswith(".json"))
+  except OSError:
+    return None
+  with _CACHE_LOCK:
+    old = dict(_RATIO_CACHE)
+  fresh: dict[str, tuple[int, float | None]] = {}
+  for name in names:
+    path = os.path.join(root, name)
+    try:
+      mtime = os.stat(path).st_mtime_ns
+    except OSError:
+      continue
+    cached = old.get(path)
+    fresh[path] = (
+      cached
+      if cached is not None and cached[0] == mtime
+      else (mtime, _map_zst_tar_ratio(path))
+    )
+  with _CACHE_LOCK:
+    _RATIO_CACHE.clear()
+    _RATIO_CACHE.update(fresh)
+  ratios = [r for _m, r in fresh.values() if r is not None]
+  return statistics.median(ratios) if ratios else None
 
 
 def sealed_member_map_source(sealed_path: str) -> str | None:

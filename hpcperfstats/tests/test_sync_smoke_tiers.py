@@ -582,6 +582,34 @@ def test_space_pressure_fails_when_no_seal_releases_space():
   assert sev(run(cid, make_ctx(rows[:2], **short))) == {"warn"}
 
 
+def test_space_ledger_fails_below_the_listend_floor_or_hard_reserve():
+  """hpcperfstats02 2026-12-22: the archive filesystem reached 0 bytes free
+  with ~16 TB of restored tars on disk and no report said where the bytes
+  were."""
+  cid = "SYNC-SPACE-LEDGER"
+  led = census(
+    30,
+    ledger="open_tar:58.7T,restored:16.0T,zst:28.3T,raw_lt1d:1.5T",
+    restored_n=2,
+  )
+  tiers_kw = {"listend_floor": "3.0T", "hard_reserve": "10.0G"}
+  low = census(60, space="pressure", free="2.5T", resume_at="10.0T", **tiers_kw)
+  got = run(cid, make_ctx([led, low]))
+  assert sev(got) == {"fail"}
+  assert "listend_floor=3.0T" in got[0].message
+  assert "restored:16.0T" in got[0].message
+  empty = census(
+    60, space="pressure", free="0.0G", resume_at="10.0T", **tiers_kw
+  )
+  got = run(cid, make_ctx([led, empty]))
+  assert sev(got) == {"fail"} and "hard_reserve=10.0G" in got[0].message
+  mid = census(60, space="pressure", free="4.0T", resume_at="10.0T", **tiers_kw)
+  assert sev(run(cid, make_ctx([led, mid]))) == {"warn"}
+  ok = census(60, space="ok", free="20.0T", pressure_below="5.0T", **tiers_kw)
+  assert sev(run(cid, make_ctx([led, ok]))) == {"info"}
+  assert sev(run(cid, make_ctx([ok]))) == {"n/a"}
+
+
 def test_reaped_growth():
   cid = "SYNC-REAPED-GROWTH"
   reap = line(

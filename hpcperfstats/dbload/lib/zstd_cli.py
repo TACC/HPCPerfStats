@@ -1363,6 +1363,7 @@ def decompress_compressed_to_tar(
   # stopped restore kept.
   if shutdown_stop_requested():
     raise SubprocessStopped("zstd_decompress", tar_path)
+  from hpcperfstats.dbload.lib.archive_space_budget import tag_restored_tar
   from hpcperfstats.dbload.lib.sync_timedb_archive_helpers import (
     calendar_date_from_daily_tar_path,
     invalidate_after_daily_tar_mutation,
@@ -1440,6 +1441,15 @@ def decompress_compressed_to_tar(
     offset = resume_offset(tmp_path, compressed_path)
     if not offset:
       discard_restore_partial(tmp_path)
+    # Restored tars hold unshared bytes; the space budget caps and ledgers
+    # them by this marker, written before the restore so a later write that
+    # fails at low disk cannot leave the tar untagged.
+    if not tag_restored_tar(tar_path, compressed_path, intent=True):
+      log_print(
+        f"WARN: restore refused tar={tar_path} reason=restored_marker_write",
+        flush=True,
+      )
+      return False
     try:
       _decompress_to_path(compressed_path, tmp_path, thread_count, offset)
     except OSError, subprocess.CalledProcessError, ValueError, RuntimeError:
@@ -1469,6 +1479,8 @@ def decompress_compressed_to_tar(
       discard_restore_partial(tmp_path)
       return False
     discard_restore_partial(tmp_path)
+    # The intent marker already tags the tar; the inode makes it exact.
+    tag_restored_tar(tar_path, compressed_path)
     drop_page_cache_for_paths(compressed_path, tar_path)
     invalidate_after_daily_tar_mutation(
       tar_path,

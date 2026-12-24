@@ -10,7 +10,6 @@ Attributes:
   _INI_FALLBACK_SENTINEL: Attribute.
   _INI_OPTION_REGISTRY_KEYS: Attribute.
   _INI_REGISTRY_DEFAULT_BY_OPTION: Attribute.
-  _SPACE_PRESSURE_BAD_VALUES_LOGGED: Bad pressure INI values already warned.
   _SYNC_INGEST_PER_FILE_TIMEOUT_MAX_S_DEFAULT: Per-file lease ceiling in
     seconds used when ``sync_ingest_per_file_timeout_max_s`` is unparsable.
   cfg: Attribute.
@@ -127,7 +126,7 @@ _INI_OPTION_REGISTRY_KEYS = (
   ("PIPELINE", "sync_tar_salvage_min_free_bytes"),
   ("PIPELINE", "sync_tar_salvage_full_copy"),
   ("PIPELINE", "sync_archive_min_free_bytes"),
-  ("PIPELINE", "sync_archive_space_pressure_free_bytes"),
+  ("PIPELINE", "archive_space_low_pct"),
   ("PIPELINE", "sync_archive_scratch_max_idle_hours"),
   ("PIPELINE", "sync_dead_end_remediation_mode"),
   ("PIPELINE", "sync_dead_end_migration_batch"),
@@ -328,7 +327,7 @@ INI_OPTION_DEFAULTS = {
   "sync_tar_salvage_min_free_bytes": "1073741824",
   "sync_tar_salvage_full_copy": "no",
   "sync_archive_min_free_bytes": "10737418240",
-  "sync_archive_space_pressure_free_bytes": "1T",
+  "archive_space_low_pct": "5",
   "sync_archive_scratch_max_idle_hours": "24",
   "sync_dead_end_remediation_mode": "apply",
   "sync_dead_end_migration_batch": "500",
@@ -3925,61 +3924,86 @@ def parse_byte_size(raw: Any) -> int:
   return max(0, int(number * (1 << shift)))
 
 
-def get_sync_archive_space_pressure_free_bytes() -> int:
+def get_archive_space_low_pct() -> float:
   """
-  Free-space level below which archive growth yields to day close (1T).
+  Percent of the archive filesystem that starts space pressure (default 5).
 
-  Below it, appends run for one day at a time and wait while a day close is
-  finishing a day, and restores outside the append path wait; normal running
-  resumes at twice this much free (``sync_timedb_space_pressure.py``).
-  Accepts ``K``/``M``/``G``/``T`` suffixes.
+  Every free-space tier derives from it and the measured raw inflow
+  (``archive_space_budget.compute_tiers``): the sync_timedb pressure line,
+  the listend floor and the RabbitMQ disk limit. There is no off switch:
+  the daemons call ``validate_archive_space_settings`` at startup, so a bad
+  value stops them there with a clear error, never on a worker thread.
 
   Returns:
-    int: Bytes (default ``1T``); 0 disables the pressure mode.
+    float: Percent, above 0 and at most 100.
+
+  Raises:
+    ValueError: When the value is not a number above 0 and at most 100.
 
   Examples:
-    >>> get_sync_archive_space_pressure_free_bytes()  # doctest: +SKIP
-    1099511627776
+    >>> 0 < get_archive_space_low_pct() <= 100  # doctest: +SKIP
+    True
   """
   _ensure_cfg_loaded()
-  return space_pressure_bytes_from_ini(
-    _pipeline_get("sync_archive_space_pressure_free_bytes")
-  )
+  return archive_space_low_pct_from_ini(_pipeline_get("archive_space_low_pct"))
 
 
-def space_pressure_bytes_from_ini(raw: Any) -> int:
+def archive_space_low_pct_from_ini(raw: Any) -> float:
   """
-  Parse ``sync_archive_space_pressure_free_bytes``; a bad value uses ``1T``.
-
-  The getter runs on the append, census and seal threads, where an
-  exception would end the pipeline (fail-closed coordinator death), so an
-  unparsable value logs one warning and falls back to the default.
+  Parse ``archive_space_low_pct``: a number above 0 and at most 100.
 
   Args:
     raw (Any): INI text.
 
   Returns:
-    int: Bytes.
+    float: Percent.
+
+  Raises:
+    ValueError: When the text is not a number above 0 and at most 100.
 
   Examples:
-    >>> space_pressure_bytes_from_ini("2T") == 2 << 40
-    True
+    >>> archive_space_low_pct_from_ini("7.5")
+    7.5
   """
   try:
-    return parse_byte_size(raw)
-  except ValueError:
-    default = INI_OPTION_DEFAULTS["sync_archive_space_pressure_free_bytes"]
-    if raw not in _SPACE_PRESSURE_BAD_VALUES_LOGGED:
-      _SPACE_PRESSURE_BAD_VALUES_LOGGED.add(raw)
-      print(
-        "WARNING: sync_archive_space_pressure_free_bytes="
-        f"{raw!r} is not a byte size; using {default}",
-        flush=True,
-      )
-    return parse_byte_size(default)
+    value = float(raw)
+  except TypeError, ValueError:
+    value = float("nan")
+  if not 0 < value <= 100:
+    raise ValueError(
+      f"[PIPELINE] archive_space_low_pct={raw!r} must be a number above 0 "
+      "and at most 100 (default 5); the space tiers have no off switch"
+    )
+  return value
 
 
-_SPACE_PRESSURE_BAD_VALUES_LOGGED: set[Any] = set()
+def validate_archive_space_settings() -> float:
+  """
+  Check the space-tier INI at daemon startup.
+
+  Rejects a bad ``archive_space_low_pct`` (raises before any work starts)
+  and prints one warning when the INI still sets the retired, ignored
+  ``sync_archive_space_pressure_free_bytes``.
+
+  Returns:
+    float: ``archive_space_low_pct``.
+
+  Raises:
+    ValueError: From ``get_archive_space_low_pct``.
+
+  Examples:
+    >>> validate_archive_space_settings()  # doctest: +SKIP
+    5.0
+  """
+  pct = get_archive_space_low_pct()
+  retired = "sync_archive_space_pressure_free_bytes"
+  if _ini_has_option("PIPELINE", retired):
+    print(
+      f"WARNING: [PIPELINE] {retired} is retired and ignored; the space "
+      "tiers come from archive_space_low_pct (remove the key)",
+      flush=True,
+    )
+  return pct
 
 
 def get_sync_archive_scratch_max_idle_hours() -> int:

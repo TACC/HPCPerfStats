@@ -108,6 +108,7 @@ Env `SYNC_ARCHIVE_SEAL_WORKERS` overrides the per-call seal worker count inside 
 | --------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------- |
 | `sync_day_close_max_inflight`           | `8`     | Parallel `day_close` worker threads                                                                      |
 | `sync_seal_quiet_hours`                 | `24`    | Hours a day must be quiet before its daily tar is sealed or resealed; see the live segment rule below    |
+| `archive_space_low_pct`                 | `5`     | Percent of the archive filesystem that starts space pressure; every free-space tier derives from it      |
 | `sync_space_pressure_seal_min_age_days` | `3`     | Under space pressure, days past its end after which a day with no work held seals without the quiet wait |
 | `sync_day_close_raw_paths_per_batch`    | `1000`  | Incremental raw deletes per `day_close` batch                                                            |
 | `sync_ingest_hot_days`                  | `3`     | Hot-band calendar-day window for ingest ZSET scoring (min 1)                                             |
@@ -126,7 +127,22 @@ The job store snapshot keeps the last-append time; only an append moves it, neve
 A day without one uses its open tar's mtime once.
 Day close does not claim a day that is not quiet (census `seal_quiet_wait=`), so the pipeline appends late raw in batches and seals the day once.
 The append writers take the oldest days first, so the oldest day finishes its appends and can seal.
-Under space pressure (`sync_archive_space_pressure_free_bytes`) a day at least `sync_space_pressure_seal_min_age_days` past its end with no work held is quiet without the `sync_seal_quiet_hours` wait; pre-seal verify and the unarchived-raw check still run before its seal.
+Under space pressure (see the space tiers below) a day at least `sync_space_pressure_seal_min_age_days` past its end with no work held is quiet without the `sync_seal_quiet_hours` wait; pre-seal verify and the unarchived-raw check still run before its seal.
+
+Space tiers come from `archive_space_low_pct` (P) and the measured raw inflow (bytes of closed raw written per day, the mean of hourly samples over 7 days, kept in `archive_dir/.sync_timedb_space_budget.json`), each against the size of its own filesystem (the daily archive and the raw archive):
+
+| Tier                     | Level                                           | Effect                                                                       |
+| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------------------- |
+| Pressure line            | max(P% of the filesystem, 2 days of inflow)     | sync_timedb growth freezes below it (only seals and clone appends write)     |
+| Resume                   | 2 x the pressure line                           | Pressure ends                                                                |
+| listend floor and resume | 0.6 x and 0.7 x the pressure line               | listend stops consuming below the floor and starts again at the resume level |
+| Broker limit             | max(0.2 x the pressure line, 6 hours of inflow) | RabbitMQ `disk_free_limit`                                                   |
+| Hard reserve             | `sync_archive_min_free_bytes`                   | Every space-consuming archive step, the seal included, keeps it free         |
+
+P must be above 0 and at most 100: any other value stops sync_timedb at startup with an error naming the key. Until inflow is measured the tiers use P% alone.
+The tiers are then clamped into the order hard reserve + reclaim headroom < broker limit < listend floor < listend resume < pressure line < resume, at least 0.2% of the filesystem (and 1 GiB) apart, and resume is capped halfway between the pressure line and a full filesystem; the reclaim headroom is the largest restored tar's estimated reseal need.
+Every space-consuming archive step holds its admitted bytes in one reservation ledger until it ends, so two steps never pass on the same free bytes.
+At most 2 past-day tars restored from their `.tar.zst` sit on disk at once (tagged by a marker each restore writes before it starts), counting restores in progress; a further restore waits, and restored days claim day close first.
 
 A host's `current` segment counts as closed raw once it has gone the larger of `sync_seal_quiet_hours` and 6 hours without a write; until then it is live.
 Day close seals and reseals with the `.tar` kept and drops it only in its `tar_drop` stage.

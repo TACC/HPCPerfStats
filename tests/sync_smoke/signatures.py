@@ -36,6 +36,8 @@ Attributes:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from smoke_core.signature import (
   BODY_FACET,
   TIERS,
@@ -629,6 +631,11 @@ SIGNATURES: tuple[Signature, ...] = (
   ),
   *tokens("CENSUS", ("raw_gate_held",), _SUMMARY, tiers=_T12),
   *tokens("CENSUS", ("space", "free", "resume_at"), _SUMMARY),
+  *tokens("CENSUS", ("listend_floor", "hard_reserve"), _SUMMARY),
+  *(
+    replace(sig, modules=("hpcperfstats/dbload/lib/archive_space_budget.py",))
+    for sig in tokens("CENSUS", ("ledger", "restored_n"), _SUMMARY)
+  ),
   *tokens(
     "STATUS",
     ("ingest_hot", "ingest_catchup", "oldest_day", "oldest_age_s"),

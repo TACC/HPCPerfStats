@@ -1,10 +1,15 @@
 """
 Archive free-space pressure for sync_timedb: growth freezes until day close.
 
-``sync_archive_space_pressure_free_bytes`` (X, default 1T; 0 = off). Pressure
-starts when the daily archive filesystem has less than X free and lasts until
-it has 2X free. Under pressure nothing grows the disk but a seal and a
-reflink clone append that cannot grow the filesystem (2026-11-11):
+The pressure line X and the resume level come from
+``archive_space_budget.tiers`` (``archive_space_low_pct`` of the filesystem,
+at least ``PRESSURE_INFLOW_DAYS`` days of measured raw inflow, clamped
+above the lower tiers).
+Pressure starts when the filesystem holding ``daily_archive_dir`` or the one
+holding ``archive_dir`` (each against its own size) has less than its X
+free and lasts until every one has its resume level free. Under pressure
+nothing grows the disk but a seal and a reflink clone append that cannot
+grow the filesystem (2026-11-11):
 
 - only clone appends run: a day whose open ``.tar`` already exists (or a
   new tar) and whose raw ``clone_capable`` reflinks writes only headers
@@ -25,11 +30,23 @@ reflink clone append that cannot grow the filesystem (2026-11-11):
 Without pressure appends and restores keep the hard reserve
 (``sync_archive_min_free_bytes``) plus room for the later reseal, net of the
 bytes other admitted work has reserved (``reserve`` / ``reserving``).
-INV-NEG: pressure ends at 2X free, and day close, which frees the space, is
-never gated here; a refused restore, repair or rewrite defers
-(``SPACE_DENIED`` / ``env:ENOSPC`` / parked claims), never fails.
+``archive_space_admit`` subtracts the same reservations, and its callers
+hold their bytes through ``archive_space_reserved`` (``ADMIT_LOCK`` makes
+the check and the reservation one step).
+At most ``RESTORED_TAR_CAP`` past-day tars restored from their ``.tar.zst``
+(or being restored) sit on disk: ``admit_restore`` refuses a further
+restore (``restored_tar_cap``) and the append dispatch parks it.
+INV-NEG: pressure ends at the resume level, and day close, which frees the
+space, is never gated here; a refused restore, repair or rewrite defers
+(``SPACE_DENIED`` / ``env:ENOSPC`` / parked claims), never fails. The
+restored-tar cap clears when a restored day reseals and drops its tar
+(restored days claim day_close first).
 
 Attributes:
+  ADMIT_LOCK: Makes an ``archive_space_admit`` check and its reservation
+    atomic across threads.
+  RESTORED_TAR_CAP: Most restored past-day tars on disk at once (user
+    decision 2026-12-23).
   ALL_DAYS: Sentinel from ``_select_append_day``: no pressure, every day.
   SPACE_DENIED: Falsy restore result when ``admit_restore`` refused it.
   SPACE_DEFER_REASON: ``transient_reason`` of a repair or restore the space
@@ -44,16 +61,20 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import threading
 from collections.abc import Iterator
 from typing import Any
 
-from hpcperfstats.dbload.lib import conf_parser as cfg
+from hpcperfstats.dbload.lib import (
+  archive_space_budget as asb,
+  conf_parser as cfg,
+)
 from hpcperfstats.dbload.lib.print_utils import log_print
 
 ALL_DAYS = object()
 UNKNOWN_RATIO = 10
+RESTORED_TAR_CAP = 2
+ADMIT_LOCK = threading.Lock()
 
 
 class _SpaceDenied:
@@ -139,13 +160,7 @@ def _free_bytes(path: str) -> int | None:
     >>> _free_bytes("/nonexistent-dir/2026-09-07.tar") is None
     True
   """
-  target = os.path.abspath(str(path or "/"))
-  if not os.path.exists(target):
-    target = os.path.dirname(target)
-  try:
-    return int(shutil.disk_usage(target).free)
-  except OSError:
-    return None
+  return asb.free_bytes(path)
 
 
 def _size(path: str) -> int:
@@ -168,53 +183,44 @@ def _size(path: str) -> int:
     return 0
 
 
-def _tib(n: int) -> str:
-  """
-  Format bytes as TiB with one decimal and a ``T`` suffix.
-
-  Args:
-    n (int): Bytes.
-
-  Returns:
-    str: For example ``3.2T``.
-
-  Examples:
-    >>> _tib(1 << 40)
-    '1.0T'
-  """
-  return f"{n / (1 << 40):.1f}T"
-
-
 def under_pressure(path: str = "") -> bool:
   """
-  Update and return the pressure state (enter below X, leave at 2X free).
+  Update and return the pressure state (enter below X, leave at resume).
 
-  When free space cannot be read (statfs error, missing archive dir) the
-  state is left as it was: an unknown is not a full disk.
+  Measures every filesystem of ``asb.pressure_paths(path)`` (the daily
+  archive and the raw archive) against its own tiers: pressure starts when
+  any is below its pressure line and ends when every one has its resume
+  level free. When free space or the size cannot be read (statfs error,
+  missing archive dir) the state is left as it was: an unknown is not a
+  full disk.
 
   Args:
-    path (str): Path on the archive filesystem; empty uses the INI
+    path (str): Path on the daily archive filesystem; empty uses the INI
       ``daily_archive_dir``.
 
   Returns:
-    bool: True while under pressure; always False when X is 0.
+    bool: True while under pressure; always False when every pressure
+    line is 0 (test fixtures that set ``archive_space_low_pct`` to 0).
 
   Examples:
     >>> isinstance(under_pressure("/"), bool)
     True
   """
-  threshold = int(cfg.get_sync_archive_space_pressure_free_bytes())
-  free = (
-    _free_bytes(path or cfg.get_daily_archive_dir_path() or "/")
-    if threshold > 0
-    else 0
-  )
+  levels = []
+  unknown = False
+  for p in asb.pressure_paths(path):
+    t = asb.tiers(p)
+    if t is not None and t.pressure_line <= 0:
+      continue
+    free = _free_bytes(p)
+    if t is None or free is None:
+      unknown = True
+    else:
+      levels.append((free, t))
   with _LOCK:
-    if free is None:
-      pass  # unknown free space keeps the current state
-    elif threshold > 0 and free < threshold:
+    if any(free < t.pressure_line for free, t in levels):
       _STATE["pressure"] = True
-    elif threshold <= 0 or free >= 2 * threshold:
+    elif not unknown and all(free >= t.resume for free, t in levels):
       _STATE["pressure"] = False
     return bool(_STATE["pressure"])
 
@@ -365,8 +371,9 @@ def admit_restore(tar_path: str, mode: str) -> bool:
   Args:
     tar_path (str): Daily tar the restore would write.
     mode (str): ``growth`` (ingest prewarm) or ``finish`` (day close:
-      verify, open-tar repair, salvage): both denied under pressure, else
-      the hard reserve; ``off``: the append dispatch already gated it.
+      verify, open-tar repair, salvage): both denied under pressure or
+      while ``RESTORED_TAR_CAP`` restored tars are on disk, else the hard
+      reserve; ``off``: the append dispatch already gated it.
 
   Returns:
     bool: True when the restore may run.
@@ -380,12 +387,45 @@ def admit_restore(tar_path: str, mode: str) -> bool:
   need = restore_bytes_estimate(tar_path)
   if need > 0 and under_pressure(tar_path):
     reason = "space_pressure"
+  elif need > 0 and restored_tar_cap_reached(tar_path):
+    reason = "restored_tar_cap"
   elif not fits_hard_reserve(tar_path, need, restore_need=need):
     reason = "hard_reserve"
   else:
     return True
   log_deny("restore", tar_path, need, reason=f"{reason} mode={mode}")
   return False
+
+
+def restored_tar_cap_reached(tar_path: str, *, in_flight: int = 0) -> bool:
+  """
+  Return True when ``RESTORED_TAR_CAP`` restored past-day tars are on disk.
+
+  Counts the tars a restore tagged (``asb.tag_restored_tar``, persisted
+  markers) and the days whose restore is underway (any
+  ``asb.RESTORE_TMP_SUFFIXES`` temp, or a live intent marker) in the tar's
+  daily directory (one ``scandir``), except ``tar_path``'s own day when it
+  holds a restore temp (a resumable partial);
+  ``in_flight`` adds restores submitted that have no partial yet.
+
+  Args:
+    tar_path (str): Daily tar a restore would write.
+    in_flight (int): Restore batches in flight; they count at least this
+      many in-progress restores.
+
+  Returns:
+    bool: True while a further restore must wait.
+
+  Examples:
+    >>> restored_tar_cap_reached("/nonexistent/2026-09-07.tar")
+    False
+  """
+  scan = asb.scan_daily_dir(os.path.dirname(os.path.abspath(tar_path)))
+  own = int(
+    any(os.path.exists(f"{tar_path}{s}") for s in asb.RESTORE_TMP_SUFFIXES)
+  )
+  restoring = max(scan.get("restoring_n", 0) - own, int(in_flight))
+  return scan.get("restored_n", 0) + restoring >= RESTORED_TAR_CAP
 
 
 def log_deny(op: str, tar_path: str, need: int, *, reason: str) -> None:
@@ -486,25 +526,37 @@ def restore_bytes_estimate(tar_path: str) -> int:
 
 def census_token(daily_dir: str) -> str:
   """
-  Return the census token for the pressure state, or ``""`` when off.
+  Return the census tokens for the pressure state, or ``""`` without tiers.
+
+  The tiers shown are those of the daily archive filesystem.
 
   Args:
     daily_dir (str): Daily archive directory.
 
   Returns:
-    str: `` space=ok free=… pressure_below=…`` or
-    `` space=pressure free=… resume_at=…``.
+    str: `` space=ok free=<B> pressure_below=<B>`` or
+    `` space=pressure free=<B> resume_at=<B>``, then `` listend_floor=<B>
+    hard_reserve=<B>`` and `` inflow_day=<B>`` once inflow is measured
+    (``asb.format_bytes``; ``unknown`` when the filesystem cannot be read).
 
   Examples:
     >>> isinstance(census_token("/"), str)
     True
   """
-  threshold = int(cfg.get_sync_archive_space_pressure_free_bytes())
-  if threshold <= 0:
+  t = asb.tiers(daily_dir or "/")
+  if t is not None and t.pressure_line <= 0:
     return ""
+  fmt = asb.format_bytes
   pressure = under_pressure(daily_dir)
-  known = _free_bytes(daily_dir or "/")
-  free = "unknown" if known is None else _tib(known)
-  if not pressure:
-    return f" space=ok free={free} pressure_below={_tib(threshold)}"
-  return f" space=pressure free={free} resume_at={_tib(2 * threshold)}"
+  free = fmt(_free_bytes(daily_dir or "/"))
+  if pressure:
+    head = f" space=pressure free={free} resume_at={fmt(t and t.resume)}"
+  else:
+    head = f" space=ok free={free} pressure_below={fmt(t and t.pressure_line)}"
+  tail = (
+    f" listend_floor={fmt(t and t.listend_floor)}"
+    f" hard_reserve={fmt(t and t.hard_reserve)}"
+  )
+  if t is not None and t.inflow_per_day is not None:
+    tail += f" inflow_day={fmt(t.inflow_per_day)}"
+  return head + tail

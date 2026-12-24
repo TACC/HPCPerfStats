@@ -403,6 +403,11 @@ SYNC_TIMEDB_NEGATIVE_STATE_EXITS: dict[str, dict[str, str]] = {
     # LATE_HOLD_MAX_FACTOR x sync_seal_quiet_hours from the persisted first
     # pending time, when one restore appends every held segment.
     "late_hold": "fraction_or_restore_or_max_hold_release",
+    # RESTORED_TAR_CAP restored past-day tars on disk (also an
+    # ``admit_restore`` refusal, ``env:ENOSPC``): clears when a restored day
+    # reseals and drops its tar (restored days claim day_close first); every
+    # dispatch pass re-counts; no attempt bump.
+    "restored_tar_cap": "restored_day_reseal_and_tar_drop",
   },
   # Parked queue dead letters (never terminal, no cycle): held, then
   # readmitted by ``_readmit_due_dead_letters``.

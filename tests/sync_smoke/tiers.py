@@ -39,6 +39,7 @@ Attributes:
     walk ``progress`` line with ``discover=`` or ``skip_complete=``.
   WRITE_BEHIND_ERR_RE (re.Pattern[str]): E9 write-behind failure ERROR.
   REAPED_RE (re.Pattern[str]): ``reaped kind= count=`` line.
+  _SIZE_RE (re.Pattern[str]): A census byte size (``5.5T``, ``10.0G``).
   SIG (dict[str, Signature]): ``signatures.SIGNATURES`` by id.
   CHECKS (tuple[CheckSpec, ...]): Every check in report order.
   CHECK_IDS (tuple[str, ...]): Every check id.
@@ -2854,6 +2855,102 @@ def check_space_pressure(ctx: TierContext) -> list[Finding]:
   ]
 
 
+_SIZE_RE = re.compile(r"([0-9.]+)([KMGT]?)")
+
+
+def _size_bytes(text: str | None) -> int | None:
+  """Parse a census byte size (``5.5T``, ``10.0G``) back to bytes.
+
+  Args:
+    text (str | None): Token value.
+
+  Returns:
+    int | None: Bytes, or None for ``unknown`` or a missing token.
+
+  Examples:
+    >>> (_size_bytes("1.0T") == 1 << 40, _size_bytes("unknown"))
+    (True, None)
+  """
+  m = _SIZE_RE.fullmatch(str(text or ""))
+  if not m:
+    return None
+  shift = {"": 0, "K": 10, "M": 20, "G": 30, "T": 40}[m[2]]
+  return int(float(m[1]) * (1 << shift))
+
+
+def check_space_ledger(ctx: TierContext) -> list[Finding]:
+  """``SYNC-SPACE-LEDGER``: archive bytes by category against the tiers.
+
+  Reads the newest census ``ledger=`` token (bytes per category: open
+  tars, restored tars, sealed zst, temps, corrupt, quarantine, raw by age,
+  shared reflink extents; ``restored_n=``) and the newest ``space=`` tiers
+  (``free=``, ``listend_floor=``, ``hard_reserve=``).
+
+  Args:
+    ctx (TierContext): Tier inputs.
+
+  Returns:
+    list[Finding]: Fail when free space is below the listend floor or the
+    hard reserve (listend stops consuming, the broker buffers, sealing is
+    the only way back); warn while ``space=pressure``; info with the
+    ledger otherwise; n/a without a ``ledger=`` token (tiers off, or no
+    ledger line yet: the first comes one ledger interval after boot).
+
+  Examples:
+    >>> check_space_ledger(ctx(records=[]))  # doctest: +SKIP
+  """
+  cid = "SYNC-SPACE-LEDGER"
+  led = next((r for r in reversed(ctx.census) if "ledger" in r.tokens), None)
+  row = next((r for r in reversed(ctx.census) if "space" in r.tokens), None)
+  if led is None or row is None:
+    return [finding(cid, "n/a", "no census ledger= / space= token yet")]
+  tok = row.tokens
+  free = _size_bytes(tok.get("free"))
+  floors = {
+    k: _size_bytes(tok.get(k)) for k in ("listend_floor", "hard_reserve")
+  }
+  below = [k for k, v in floors.items() if None not in (free, v) and free < v]
+  ledger = led.tokens["ledger"]
+  restored = led.tokens.get("restored_n", "-")
+  actual = {
+    "free": tok.get("free"),
+    **{k: tok.get(k) for k in floors},
+    "restored_n": restored,
+    "ledger": ledger,
+  }
+  if below:
+    return [
+      finding(
+        cid,
+        "fail",
+        f"archive free space {tok.get('free')} is below "
+        + " and ".join(f"{k}={tok.get(k)}" for k in below)
+        + f" (restored tars on disk: {restored}; ledger {ledger})",
+        expected="free above listend_floor and hard_reserve",
+        actual=actual,
+        evidence=[row, led],
+      )
+    ]
+  if tok["space"] == "pressure":
+    return [
+      finding(
+        cid,
+        "warn",
+        f"archive filesystem under space pressure: free={tok.get('free')},"
+        f" listend floor {tok.get('listend_floor')}; restored tars on disk:"
+        f" {restored}; ledger {ledger}",
+        expected="space=ok",
+        actual=actual,
+        evidence=[row, led],
+      )
+    ]
+  return [
+    finding(
+      cid, "info", f"free={tok.get('free')} restored_n={restored} {ledger}"
+    )
+  ]
+
+
 def window_counts(ctx: TierContext) -> dict[str, float]:
   """Return the window rates the next tier compares against.
 
@@ -2952,6 +3049,7 @@ CHECKS: tuple[CheckSpec, ...] = (
       ("SYNC-QUARANTINE-GROWTH", T12, check_quarantine_growth),
       ("SYNC-REAPED-GROWTH", T12, check_reaped_growth),
       ("SYNC-SPACE-PRESSURE", TIERS, check_space_pressure),
+      ("SYNC-SPACE-LEDGER", TIERS, check_space_ledger),
     )
   ),
   *(
