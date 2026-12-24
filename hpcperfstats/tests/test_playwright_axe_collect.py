@@ -16,6 +16,11 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
+# Django refuses DB work inside the running sync_playwright loop
+# (SynchronousOnlyOperation): these tests open no connection, and ``browser``
+# runs the session test-DB setup before the loop starts.
+pytestmark = pytest.mark.django_db(databases=[])
+
 from hpcperfstats.tests.playwright_axe import (  # noqa: E402
   AXE_MIN_JS,
   collect_axe_violations,
@@ -37,12 +42,17 @@ _PRE_22_TAGS = ("wcag2a", "wcag2aa", "wcag21aa")
 
 
 @pytest.fixture(scope="module")
-def browser() -> Iterator[object]:
+def browser(request) -> Iterator[object]:
   """Launch headless Chromium once; skip when its binary is not installed.
+
+  Args:
+    request (pytest.FixtureRequest): Used to run pytest-django's session
+      ``django_db_setup`` before the Playwright event loop exists.
 
   Yields:
     playwright.sync_api.Browser: Running Chromium browser.
   """
+  request.getfixturevalue("django_db_setup")
   with sync_api.sync_playwright() as pw:
     try:
       launched = pw.chromium.launch()

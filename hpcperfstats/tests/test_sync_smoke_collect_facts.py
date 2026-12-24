@@ -357,7 +357,15 @@ def test_schema_validates_empty_and_unknown_dirs(tmp_path):
   jsonschema.validate(facts, SCHEMA)
   assert facts["config"]["source"] == "cli_or_env"
   assert facts["daily_archive"]["present"] is False
-  no_ini = run_collector(tmp_path, proc=tmp_path / "proc")
+  # A missing HPCPERFSTATS_INI is the only candidate conf_parser tries, so
+  # a fallback INI (the decoy in cwd here, /home/hpcperfstats/... in the
+  # image) cannot resolve paths.
+  (tmp_path / "hpcperfstats.ini").write_text(
+    f"[PIPELINE]\narchive_dir = {tmp_path / 'decoy'}\n"
+  )
+  no_ini = run_collector(
+    tmp_path, ini=tmp_path / "missing.ini", proc=tmp_path / "proc"
+  )
   jsonschema.validate(no_ini, SCHEMA)
   assert no_ini["archive_dir"] is None
   assert no_ini["job_store"] == {"skipped": "archive_dir unknown"}
@@ -585,6 +593,27 @@ def test_manifest_budget_counts_unchecked_days(tmp_path, monkeypatch):
   assert out["budget_exhausted"] == "bytes"
   assert (out["done_checked"], out["done_unchecked"]) == (1, 3)
   assert out["done_days"][-1] == "2026-02-03"
+
+
+def test_integrity_reports_seal_time_of_longest_waiting_unchecked_day(
+  tmp_path,
+):
+  daily = tmp_path / "daily"
+  write_json(
+    daily / cf.INTEGRITY_BASENAME,
+    {"2026-01-01": {"status": "ok", "checked_at": NOW - 40 * 86400}},
+  )
+  touch(daily / "2026-01-01.tar.zst", OLD - 86400)
+  touch(daily / "2026-01-02.tar.zst", NOW - 7200)
+  touch(daily / "2026-01-03.tar.zst", NOW - 600)
+  days = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"]
+  out = cf.collect_integrity(str(daily), days)
+  # 2026-01-04 vanished after the listing, so it counts without a seal time.
+  assert out["unchecked_sealed"] == 3
+  assert out["oldest_unchecked_mtime"] == NOW - 7200
+  assert out["oldest_checked_at"] == NOW - 40 * 86400
+  done = cf.collect_integrity(str(daily), ["2026-01-01"])
+  assert (done["unchecked_sealed"], done["oldest_unchecked_mtime"]) == (0, None)
 
 
 def _open_day_with_verified(archive, kept: int, gone: int) -> list[Path]:
