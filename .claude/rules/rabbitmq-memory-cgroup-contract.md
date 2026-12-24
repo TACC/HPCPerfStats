@@ -28,6 +28,8 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 10. Stale mnesia: preserve/extract `rabbit@*` dirs; never delete without explicit OK. When the node is down, use `sh -c` conf.d/cgroup/mnesia diagnostics - do not assume cookie mismatch first.
 11. Pipeline memory scream: supervisord program `rabbitmq-watcher` (`hpcperfstats/rabbitmq_watcher.py`) polls management `/api/nodes` every 5 minutes, always logs a line prefixed `[rabbitmq-watcher]`, and inserts literal `ERROR` when `mem_used` is at/above 40 GiB and at each +10 GiB band (50/60/...). Soft-fails on HTTP errors without ERROR paging. Recreate pipeline after shipping. Does not replace `rabbitmqctl status` Alarms.
 12. Quorum WAL: compose mounts `services-conf/rabbitmq_quorum_wal.conf` at `/etc/rabbitmq/conf.d/27-quorum_wal.conf` with `quorum_queue.wal_max_size_bytes = 64000000`. Ra waits at most 60 s (fixed `AWAIT_TIMEOUT`) at boot for the segment writer to flush the replayed WAL; the 512 MiB default failed boot after deploys (hpcperfstats01/02 2026-12). Use the `quorum_queue.*` key: `raft.wal_max_size_bytes` does not reach the quorum_queues Ra system on 4.3+. Do not raise it back, and do not tune `segment_max_entries`.
+13. Disk limit: `scripts/lib/rabbitmq_disk_limit.sh`, called by both rebuild scripts, writes `disk_free_limit.absolute` to `services-conf/rabbitmq_site/disk_limit.conf` (site-sized, gitignored) and applies it live. The value is the broker tier of `archive_space_budget`, so the broker blocks publishers and node spools keep the samples before the disk is full. Never fall back to the built-in 50 MB.
+14. The pipeline container mounts `rabbitmq_messages` read-only at `/mnt/rabbitmq-data` only to measure its bytes; nothing in the pipeline may write there or read message contents.
 
 ## Operator verification
 
@@ -45,6 +47,7 @@ Read this rule before editing a file that matches its `paths:`; the edit gate de
 - `test_docker_compose_rabbitmq_disables_crash_dumps` asserts `ERL_CRASH_DUMP_SECONDS=0` + `core: 0`.
 - `test_docker_compose_stateful_service_stop_grace_periods` asserts `stop_grace_period: 60m` on `rabbitmq`, `db` and legacy `db_pg18`, `20m` on `valkey`, plus the `docs/reference/compose-services.md` table.
 - `test_docker_compose_rabbitmq_caps_quorum_wal_size` asserts the 27-quorum_wal mount, the 64000000 value and the docs row.
+- `test_rabbitmq_disk_limit.py` asserts the limit's size, its file, the live apply and that a failure never stops a rebuild.
 - `test_operator_rabbitmq_recovery_runbook_exists` asserts preserve/extract runbook.
 - `test_rabbitmq_watcher.py` + supervisord tests assert 5 min / 40 GiB / +10 GiB scream + GIL program wire.
 
