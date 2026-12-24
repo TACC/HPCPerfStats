@@ -132,6 +132,20 @@ Anti-pattern - `py-spy dump --tid` (hpcperfstats01/02/04 2026-09-14): pinned ima
 
 Anti-pattern - top-5 `pcpu` SPIDs as sole RCA (hpcperfstats01/02/04 2026-09-14): momentary top TIDs miss discover-bg mark JSON reload and under-count coexisting RCAs. Corrected: always pair top-SPID extract with a frame-class tally (`json.load`, `build_remaining_raw`/`iter_find`, `decompress`/`zstd`, `merge_proc`/`parse`, `CDLL`/`malloc_trim`) and host-side day_close stage greps.
 
+## Anti-pattern - selecting `py-spy dump` threads by role name (hpcperfstats02 2026-12-24)
+
+`grep -E '^Thread.*(amqp-con|archive-)'` on a listend dump matched nothing: the headers do not carry the log's thread roles. Tally the top frames of every thread instead:
+
+```bash
+C=hpcperfstats_pipeline_1
+P=$(podman logs $C 2>&1 \
+  | grep -F 'listend boot_ready pid=' | tail -n 1 \
+  | sed 's/.*boot_ready pid=\([0-9]*\).*/\1/')
+podman exec $C py-spy dump --nonblocking --pid "$P" 2>&1 \
+  | awk '/^Thread/{getline a; getline b; print a " <" b}' \
+  | sort | uniq -c | sort -rn | head -n 30
+```
+
 ## Anti-pattern - py-spy "discover frames" awk matches every `iter_find` (hpcperfstats01 2026-09-17)
 
 Anti-pattern - py-spy "discover frames" awk matches every `iter_find` (hpcperfstats01 2026-09-17): filtering a full dump on `/discover|iter_find|claim_list/` also selects concurrent day_close remaining-raw stacks (`run_find_stats` -> `build_day_scoped_closed_raw_by_gz`) and can hide the 0%-CPU `discover-bg` thread blocked in `pipe_read`. Corrected: identify `discover-bg` from `ps -T -p "$SUP"` / wchan first, retain the full dump, and extract only the thread block containing `_run_background_discover` or `_boot_stream_discover`; report day_close `iter_find` stacks separately as contention evidence.

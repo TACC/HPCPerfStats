@@ -2001,14 +2001,15 @@ def check_broker_policy(ctx: ListendContext) -> list[Finding]:
   """``LISTEND-BROKER-POLICY``: the broker never drops an ingest message.
 
   Source: newest census ``broker_policy=`` (listend's last check of the
-  ingest queue's quorum delivery limit) and ``state=missing`` policy lines.
+  ingest queue's quorum delivery limit); ``state=missing`` policy lines
+  count until a later check passes.
 
   Args:
     ctx (ListendContext): Tier inputs.
 
   Returns:
-    list[Finding]: Fail on ``broker_policy=missing`` or a missing-policy
-    line; skipped without the census token.
+    list[Finding]: Fail on ``broker_policy=missing``, or a missing-policy
+    line without ``broker_policy=ok``; skipped without the census token.
 
   Examples:
     >>> check_broker_policy(ListendContext("t0", [], None, 0.0, 5.0))[
@@ -2023,7 +2024,7 @@ def check_broker_policy(ctx: ListendContext) -> list[Finding]:
     if group(r, "BROKER-POLICY", "state") != "ok"
   ]
   state = ctx.last("broker_policy")
-  if bad or state == "missing":
+  if state == "missing" or (bad and state != "ok"):
     return [
       finding(
         cid,
@@ -2034,7 +2035,10 @@ def check_broker_policy(ctx: ListendContext) -> list[Finding]:
       )
     ]
   if state == "ok":
-    return [finding(cid, "info", "delivery limit disabled on the ingest queue")]
+    text = "delivery limit disabled on the ingest queue"
+    if bad:
+      text += f" ({len(bad)} earlier check(s) could not confirm it)"
+    return [finding(cid, "info", text)]
   if not ctx.census:
     return [_no_census(ctx, cid)]
   return [

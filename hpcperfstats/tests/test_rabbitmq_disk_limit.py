@@ -32,7 +32,12 @@ case "$*" in
   *hpcperfstats.dbload.lib.rabbitmq_disk_limit*)
     [ -z "${FAKE_PIPELINE_FAIL:-}" ] || exit 1
     echo "${FAKE_LIMIT-123456789}" ;;
-  *set_disk_free_limit*) exit "${FAKE_SET_RC:-0}" ;;
+  *await_startup*)
+    touch "$FAKE_LOG.booted"
+    exit "${FAKE_AWAIT_RC:-0}" ;;
+  *set_disk_free_limit*)
+    [ -e "$FAKE_LOG.booted" ] || exit 64
+    exit "${FAKE_SET_RC:-0}" ;;
 esac
 """
 
@@ -167,6 +172,22 @@ def test_a_bad_measurement_keeps_the_broker_limit(tmp_path, env):
 def test_a_failed_live_set_still_persists_the_limit(tmp_path):
   res, _calls, site = _apply(tmp_path, FAKE_SET_RC="1")
   assert "set_disk_free_limit 123456789 failed" in res.stderr
+  assert (site / "disk_limit.conf").exists()
+
+
+def test_the_limit_waits_for_the_broker_app_to_boot(tmp_path):
+  """The health check passes before the app takes the command (exit 64)."""
+  res, calls, _site = _apply(tmp_path)
+  assert "WARN" not in res.stderr
+  assert "RabbitMQ disk_free_limit set to 123456789 bytes" in res.stdout
+  assert "rabbitmqctl await_startup --timeout 300" in calls[-2]
+  assert "set_disk_free_limit" in calls[-1]
+
+
+def test_a_broker_that_never_boots_keeps_the_limit_file(tmp_path):
+  res, calls, site = _apply(tmp_path, FAKE_AWAIT_RC="69")
+  assert "WARN: broker disk limit not applied" in res.stderr
+  assert not any("set_disk_free_limit" in c for c in calls)
   assert (site / "disk_limit.conf").exists()
 
 

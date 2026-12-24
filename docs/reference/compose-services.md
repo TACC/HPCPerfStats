@@ -340,7 +340,7 @@ Existing brokers and the quorum default are in [Upgrade the stack](../how-to/ope
 
 RabbitMQ blocks every publisher while the free space of `/var/lib/rabbitmq` is below `disk_free_limit`; its built-in value of 50 MB is too small to stop a broker before the disk is full.
 `scripts/rebuild_full_site.sh` and `scripts/rebuild_pipeline.sh` set a site value after the stack is up (`scripts/lib/rabbitmq_disk_limit.sh`).
-They write it to `services-conf/rabbitmq_site/disk_limit.conf`, which the broker reads at start through `RABBITMQ_CONFIG_FILES`, and apply it to the running broker with `rabbitmqctl set_disk_free_limit`.
+They write it to `services-conf/rabbitmq_site/disk_limit.conf`, which the broker reads at start through `RABBITMQ_CONFIG_FILES`, and apply it to the running broker with `rabbitmqctl set_disk_free_limit` once `rabbitmqctl await_startup` returns.
 
 - Broker data on the archive filesystem: the broker tier of the archive space budget, derived from `archive_space_low_pct` and the measured raw inflow. It is below the level where `listend` stops consuming, so `listend` pauses first and the broker blocks nodes only if the disk keeps filling.
 - Broker data on its own filesystem: the same tier for that filesystem's size, without the inflow.

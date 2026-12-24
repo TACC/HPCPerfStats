@@ -111,6 +111,10 @@ to_host() { echo "$MAP" | awk -F'|' -v p="$1" '{s=$1; d=$2; sub(/\/+$/,"",s); su
 DAILY_H=$(to_host "$DAILY_C"); echo "DAILY_C=$DAILY_C DAILY_H=$DAILY_H"; ls -ld "$DAILY_H"
 ```
 
+## Anti-pattern - `/proc/diskstats` filtered to NVMe partitions (hpcperfstats02 2026-12-24)
+
+`awk '/nvme1n[12]p1 /'` printed `0 0 0` for both partitions while the disk was busy: this host keeps the counters on other device rows. Read every row and print only the busy ones (the block below).
+
 ## Good - device busy from `/proc/diskstats` (no `iostat` / PSI needed)
 
 Good - device busy from `/proc/diskstats` (no `iostat` / PSI needed):

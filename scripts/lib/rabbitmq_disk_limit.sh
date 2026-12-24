@@ -63,7 +63,11 @@ rabbitmq_apply_disk_limit() {
     rm -f "${conf}.tmp"
     echo "WARN: cannot write ${conf}; the limit lasts until the broker restarts" >&2
   fi
-  if ! "${PODMAN[@]}" exec "${broker}" rabbitmqctl set_disk_free_limit "${limit}" >/dev/null; then
+  # The health check (ping) passes before the rabbit app is up, and the command
+  # needs the app (exit 64 without it).
+  if ! "${PODMAN[@]}" exec "${broker}" rabbitmqctl await_startup \
+    --timeout "${RABBITMQ_DISK_LIMIT_WAIT_TIMEOUT}" >/dev/null \
+    || ! "${PODMAN[@]}" exec "${broker}" rabbitmqctl set_disk_free_limit "${limit}" >/dev/null; then
     rabbitmq_disk_limit_warn "rabbitmqctl set_disk_free_limit ${limit} failed"
     return 0
   fi

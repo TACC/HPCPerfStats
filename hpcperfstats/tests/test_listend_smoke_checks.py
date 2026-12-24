@@ -821,10 +821,24 @@ def test_broker_policy():
     " queue=stats state=missing detail=shadowed_by=site suppressed_n=0",
     "amqp-consumer-0",
   )
-  assert sev(ctx([*healthy(3), line]), K.check_broker_policy) == "fail"
+  assert sev(ctx([*missing, line]), K.check_broker_policy) == "fail"
   older = healthy(3, broker_policy="-")
+  assert sev(ctx([*older, line]), K.check_broker_policy) == "fail"
   assert sev(ctx(older), K.check_broker_policy) == "skipped"
   assert sev(ctx([]), K.check_broker_policy) == "skipped"
+
+
+def test_broker_policy_check_that_failed_once_at_boot():
+  """A boot timeout that a later check cleared is not a failure."""
+  line = ln(
+    5,
+    "ACTION_REQUIRED kind=broker_policy_missing listend broker policy"
+    " queue=ls6 state=missing detail=error_type=TimeoutError",
+    "amqp-consumer-0",
+  )
+  found = K.check_broker_policy(ctx([line, *healthy(3)]))
+  assert [f.severity for f in found] == ["info"]
+  assert "1 earlier check" in found[0].message
 
 
 def test_rotation():
