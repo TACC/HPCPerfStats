@@ -201,6 +201,15 @@ def _serve_export(route) -> None:
   route.fulfill(status=200, body=hit.read_bytes(), content_type=ctype)
 
 
+def _answer_json(payload: dict):
+  """Return a route handler that answers with ``payload``."""
+
+  def _handler(route) -> None:
+    route.fulfill(json=payload)
+
+  return _handler
+
+
 def _session_cookie(base_url: str, is_staff: bool) -> dict:
   """Create a signed-in Django session and return it as a browser cookie."""
   store = import_module(settings.SESSION_ENGINE).SessionStore()
@@ -309,9 +318,7 @@ def test_admin_monitor_archive_space_banner():
       if is_staff:
         page.route(
           "**/api/admin_monitor/?section=archive_space*",
-          lambda route, space=space: route.fulfill(
-            json={"archive_space": space}
-          ),
+          _answer_json({"archive_space": space}),
         )
       page.goto(f"{base_url}{_ADMIN_MONITOR_PATH}")
       banner = page.get_by_test_id("admin-monitor-archive-space-alert")
