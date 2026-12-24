@@ -163,6 +163,34 @@ r() { q=${Q//XHX/$H}; q=${q//XAX/$(t $1)}
 for i in $(seq -1 21); do r $i; done
 ```
 
+## Anti-pattern - multi-line single-quoted SQL variable lost on paste (hpcperfstats01 2026-12-23)
+
+A `Q='SET ...` value spread over six lines, ending `GROUP BY 1, 2 ORDER BY 2, 1;'`, lost every line but the last on two pastes in a row (the operator's terminal kept `H=...` and the closing line only). The lone closing `'` then opened a new string, the shell sat at `>` and nothing ran. A multi-line quoted string turns any lost line into a hang; a per-line fragment turns it into a visible psql syntax error. The same holds for a function body split over two lines.
+
+| Do | Don't |
+| --- | --- |
+| One complete statement per line: `Q='SET ...;'` then `Q=$Q' SELECT ...'` per SQL fragment, each line closing its own quote | `Q='...` opened on one line and closed several lines later |
+| Every shell function on one line (split the work into two short functions rather than continue a body on the next line) | `r() { ...` with its body continued on a second line |
+
+Corrected (hourly -13 / -14 counts for one host; tested as written, with a 2-space indent and with the SQL lines deleted):
+
+```bash
+H=c460-220.stampede3.tacc.utexas.edu
+Q='SET statement_timeout = 60000;'
+Q=$Q' SELECT event, value AS code, count(*) AS n,'
+Q=$Q' count(DISTINCT dev) AS devs, min(time), max(time)'
+Q=$Q' FROM host_data WHERE host = $$XHX$$'
+Q=$Q' AND time >= $$XAX$$ AND time < $$XBX$$'
+Q=$Q' AND type = $$host_cpu_hw$$ AND value IN (-13, -14)'
+Q=$Q' GROUP BY 1, 2 ORDER BY 2, 1;'
+DB="podman-compose -p hpcperfstats exec -T db"
+PS="psql -h localhost -U hpcperfstats -Atq"
+t() { date -u -d "2026-12-21 22:00 UTC + $1 hour" '+%F %T+00'; }
+s() { echo "== $(t $1)"; $DB $PS -c "${2//XBX/$(t $(($1+1)))}"; }
+r() { q=${Q//XHX/$H}; q=${q//XAX/$(t $1)}; s "$1" "$q"; }
+for i in $(seq 0 18); do r $i; done
+```
+
 ## Anti-pattern - `timescaledb_information.hypertable_compression_stats` is not a view
 
 Compression sizes are functions, not views: `hypertable_compression_stats('host_data')`, `chunk_compression_stats('host_data')`. Querying `timescaledb_information.hypertable_compression_stats` raises `relation … does not exist` on every fleet host (2026-07-31). The `timescaledb_information` schema exposes `hypertables`, `chunks`, `jobs`, `compression_settings` - not compression byte totals. Function name is valid across catalog 2.17.2-2.28.2 on this fleet (no `*_columnstore_stats` rename required for operator pastes).
