@@ -561,6 +561,40 @@ def test_541_storm_logs_startup_depth_line_once_per_window(monkeypatch):
   assert len(probes) == len(hits)
 
 
+def test_541_loop_of_hours_stays_within_log_volume_budget(monkeypatch):
+  """hpcperfstats01 2026-12-22: a quorum 541 loop logged 126 lines/h.
+
+  Three hours of 16 consumers in a 541 reconnect loop: every steady hour
+  (after the first) of throttled reconnect lines plus the 60 s census and
+  the 10-minute idle line stays within ``LOG_LINES_FAIL_PER_H``, the
+  budget ``LISTEND-LOG-VOLUME`` grades.
+  """
+  from pika.exceptions import ChannelClosedByBroker
+
+  import hpcperfstats.listend as listend
+
+  channel = MagicMock()
+  channel.basic_consume.side_effect = ChannelClosedByBroker(
+    541, "INTERNAL_ERROR - timed out consuming from quorum queue 'stats'"
+  )
+  connection = MagicMock(is_closed=False)
+  connection.channel.return_value = channel
+  m = monkeypatch.setattr
+  m(listend, "_get_rmq_queue_depth_for_monitor", lambda: 0)
+  m(listend, "_negotiated_amqp_frame_max", lambda *_a: 131072)
+  m(listend, "_listend_qos_prefetch_count", lambda: 32)
+  _, stamps, attempts = _storm(monkeypatch, listend, lambda _p: connection, 3)
+  assert len(attempts) > 2700
+  background = 3600 // listend.IDLE_CHECK_INTERVAL + (
+    3600 // listend.MESSAGE_WINDOW_SECONDS
+  )
+  per_hour = [
+    background + sum(h * 3600 <= t < (h + 1) * 3600 for t in stamps)
+    for h in (1, 2)
+  ]
+  assert max(per_hour) <= LOG_LINES_FAIL_PER_H, per_hour
+
+
 def test_classify_amqp_outer_error_logs_peer_reset(monkeypatch):
   import hpcperfstats.listend as listend
 
